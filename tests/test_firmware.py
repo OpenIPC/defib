@@ -38,8 +38,8 @@ class TestFirmwareUrl:
         assert "hi3518ev200" in url
 
     def test_url_format(self):
-        url = firmware_url("hi3520dv200")
-        assert url == "https://github.com/OpenIPC/firmware/releases/download/latest/u-boot-hi3520dv200-universal.bin"
+        url = firmware_url("hi3536dv100")
+        assert url == "https://github.com/OpenIPC/firmware/releases/download/latest/u-boot-hi3536dv100-universal.bin"
 
 
 class TestHasFirmware:
@@ -61,7 +61,7 @@ class TestAvailableFirmware:
         assert len(AVAILABLE_FIRMWARE | PER_FLASH_TYPE_UBOOT) >= 20
 
     def test_common_chips_included(self):
-        for chip in ["hi3520dv200", "hi3536dv100"]:
+        for chip in ["hi3536cv100", "hi3536dv100"]:
             assert chip in AVAILABLE_FIRMWARE
 
     def test_per_flash_type_socs_are_not_universal(self):
@@ -188,10 +188,10 @@ class TestLegacyCacheSeeding:
 
 class TestClassicChipsUnchanged:
     def test_universal_naming_preserved(self):
-        assert asset_name("hi3520dv200") == "u-boot-hi3520dv200-universal.bin"
+        assert asset_name("hi3536dv100") == "u-boot-hi3536dv100-universal.bin"
 
     def test_flash_type_does_not_rename_universal_images(self):
-        assert asset_name("hi3520dv200", "nand") == "u-boot-hi3520dv200-universal.bin"
+        assert asset_name("hi3536dv100", "nand") == "u-boot-hi3536dv100-universal.bin"
 
     def test_variant_still_ignored_for_classic_socs(self):
         assert asset_name("hi3516ev300:emmc") == asset_name("hi3516ev300")
@@ -201,7 +201,7 @@ class TestClassicChipsUnchanged:
 
     def test_chips_present_in_release_are_offered(self):
         # Shipped u-boot-*-universal.bin assets that the set used to omit.
-        for chip in ["hi3520dv200", "hi3536cv100", "hi3536dv100"]:
+        for chip in ["hi3536cv100", "hi3536dv100"]:
             assert has_firmware(chip)
 
 
@@ -285,7 +285,7 @@ class TestPerFlashTypeUBoot:
         "hi3516av300", "hi3516cv500", "hi3516dv300",
     )
     NOR_ONLY = ("hi3516ev100", "hi3516cv100", "hi3516cv200", "hi3518cv100",
-                "hi3518ev100", "hi3519v101", "gm8126")
+                "hi3518ev100", "hi3519v101", "hi3520dv200", "gm8126")
     LEGACY_NAND = ("hi3516av100", "hi3516av200", "hi3516dv100", "hi3518ev200")
 
     def test_set_matches_the_published_socs(self):

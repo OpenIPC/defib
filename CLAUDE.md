@@ -190,7 +190,8 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
   gk7205v500/v510/v530; and the OpenIPC/u-boot gk7202v300, gk7205v200/v300,
   gk7605v100, gk7201v200, hi3516cv300, hi3516ev100 -- ev100 has no NAND build;
   and the classic HiSilicon parts in `CLASSIC_SPLIT_SOCS`: hi3516av100/av200/
-  av300, cv100/cv200/cv500, dv100/dv300, hi3518cv100/ev100/ev200, hi3519v101)
+  av300, cv100/cv200/cv500, dv100/dv300, hi3518cv100/ev100/ev200, hi3519v101,
+  hi3520dv200)
   publish `u-boot-<chip>-nor.bin` and `-nand.bin` instead, so
   callers pass `flash_type` (NOR when unknown). `NOR_ONLY_UBOOT` have no NAND
   build; `LEGACY_NAND_UBOOT` (av100, av200, dv100, hi3518ev200) publish NAND

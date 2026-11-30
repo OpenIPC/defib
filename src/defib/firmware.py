@@ -45,7 +45,7 @@ NOVATEK_RELEASE_URL = "https://github.com/OpenIPC/u-boot/releases/download/novat
 # Chips that have pre-built u-boot-{chip}-universal.bin binaries on OpenIPC.
 # Boot-image SoCs are deliberately absent — see BOOT_IMAGE_VARIANTS below.
 AVAILABLE_FIRMWARE: set[str] = {
-    "hi3518av100", "hi3520dv200", "hi3536cv100", "hi3536dv100",
+    "hi3518av100", "hi3536cv100", "hi3536dv100",
     "t40a", "t40n", "t40xp",
 }
 
@@ -71,6 +71,9 @@ CLASSIC_SPLIT_SOCS: frozenset[str] = frozenset({
     "hi3516dv100", "hi3516dv300",
     "hi3518cv100", "hi3518ev100", "hi3518ev200",
     "hi3519v101",
+    # The Hi3520D DVR/NVR die, on the same footing. Its -nor build needs
+    # OpenIPC/u-boot#226 to start on real silicon at all.
+    "hi3520dv200",
 })
 
 PER_FLASH_TYPE_UBOOT: frozenset[str] = frozenset({
@@ -93,6 +96,7 @@ LEGACY_NAND_UBOOT: frozenset[str] = frozenset({
 NOR_ONLY_UBOOT: frozenset[str] = frozenset({
     "hi3516ev100", "gm8126",
     "hi3516cv100", "hi3516cv200", "hi3518cv100", "hi3518ev100", "hi3519v101",
+    "hi3520dv200",
 })
 
 # Of those, the SoCs whose old u-boot-*-universal.bin must never stand in for

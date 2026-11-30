@@ -433,7 +433,7 @@ const RELEASE_FIXTURE = {
       size: 256459,
       digest: 'sha256:0160bbcb7b8e40a13abbc96d34bc26575534e0ea0d6cc4a5b947ce0bd55ce3dc',
     },
-    { name: 'u-boot-hi3520dv200-universal.bin', size: 262144, digest: null },
+    { name: 'u-boot-hi3536dv100-universal.bin', size: 262144, digest: null },
     // Non-U-Boot assets and the CV6xx boot images must be ignored.
     { name: 'openipc.hi3516ev300-nor-ultimate.tgz', size: 10315993, digest: 'sha256:' + 'a'.repeat(64) },
     { name: 'boot-hi3516cv608-nor.bin', size: 241664, digest: 'sha256:' + 'b'.repeat(64) },
@@ -443,7 +443,7 @@ const RELEASE_FIXTURE = {
 describe('parseReleaseAssets', () => {
   it('keeps only each chip\'s own U-Boot asset', () => {
     const m = parseReleaseAssets(RELEASE_FIXTURE);
-    assert.deepEqual([...m.keys()].sort(), ['gk7205v300', 'hi3520dv200']);
+    assert.deepEqual([...m.keys()].sort(), ['gk7205v300', 'hi3536dv100']);
   });
 
   it('extracts size and sha256 digest', () => {
@@ -454,7 +454,7 @@ describe('parseReleaseAssets', () => {
   });
 
   it('tolerates a missing digest', () => {
-    assert.equal(parseReleaseAssets(RELEASE_FIXTURE).get('hi3520dv200').sha256, null);
+    assert.equal(parseReleaseAssets(RELEASE_FIXTURE).get('hi3536dv100').sha256, null);
   });
 
   it('returns an empty map for a malformed response', () => {
@@ -670,13 +670,19 @@ describe('splUploadSize', () => {
     assert.equal(splUploadSize(image(0x4C00), 'hi3516cv200', 0x3B00), 0x3B00);
     assert.equal(splUploadSize(image(0x4C00), 'hi3518ev200', 0x3B00), 0x3B00);
     assert.equal(splUploadSize(image(0x4C00), 'hi3518ev201', 0x3B00), 0x3B00);
+    assert.equal(splUploadSize(image(0x4C00), 'hi3520dv200', 0x3B00), 0x3B00);
+  });
+  it('keeps the profile length when the payload sits below the 0x4000 scan floor', () => {
+    // hi3520dv200's -nor build: payload at 0x2888, sent as the profile's 0x2300,
+    // the length that boots on hardware.
+    assert.equal(splUploadSize(image(0x2888), 'hi3520dv200', 0x2300), 0x2300);
   });
   it('cuts a -nor SPL at its payload where no window is set', () => {
     assert.equal(splUploadSize(image(0x52F0), 'hi3516cv500', 0x6000), 0x5000);
     assert.equal(splUploadSize(image(0x7000), 'hi3519v101', 0x4F00), 0x7000);
   });
   it('sends the profile length for a -universal image', () => {
-    assert.equal(splUploadSize(image(0x4C00), 'hi3520dv200', 0x3B00), 0x3B00);
+    assert.equal(splUploadSize(image(0x4C00), 'hi3536cv100', 0x3B00), 0x3B00);
     assert.equal(splUploadSize(image(0x7000), 'hi3536dv100', 0x4F00), 0x4F00);
   });
 });
@@ -687,17 +693,17 @@ describe('fwAssetName', () => {
     assert.equal(fwAssetName('hi3516ev300'), 'u-boot-hi3516ev300-nor.bin');
     assert.equal(fwAssetName('gk7205v510'), 'u-boot-gk7205v510-nor.bin');
     assert.equal(fwAssetName('gk7205v300'), 'u-boot-gk7205v300-nor.bin');
-    assert.equal(fwAssetName('hi3520dv200'), 'u-boot-hi3520dv200-universal.bin');
+    assert.equal(fwAssetName('hi3536dv100'), 'u-boot-hi3536dv100-universal.bin');
     assert.equal(fwAssetName('hi3516cv300'), 'u-boot-hi3516cv300-nor.bin');
     assert.equal(fwAssetName('hi3516ev100'), 'u-boot-hi3516ev100-nor.bin');
   });
   it('takes the -nor build of the classic HiSilicon parts (OpenIPC/website#596)', () => {
     for (const soc of ['hi3516av100', 'hi3516av200', 'hi3516av300', 'hi3516cv100',
       'hi3516cv200', 'hi3516cv500', 'hi3516dv100', 'hi3516dv300',
-      'hi3518cv100', 'hi3518ev100', 'hi3518ev200', 'hi3519v101']) {
+      'hi3518cv100', 'hi3518ev100', 'hi3518ev200', 'hi3519v101', 'hi3520dv200']) {
       assert.equal(fwAssetName(soc), `u-boot-${soc}-nor.bin`);
     }
-    assert.equal(fwAssetName('hi3520dv200'), 'u-boot-hi3520dv200-universal.bin');
+    assert.equal(fwAssetName('hi3536dv100'), 'u-boot-hi3536dv100-universal.bin');
     const idx = parseReleaseAssets({ assets: [
       { name: 'u-boot-hi3516cv100-universal.bin', size: 1, digest: null },
       { name: 'u-boot-hi3516cv100-nor.bin', size: 2, digest: null },
