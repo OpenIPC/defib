@@ -291,6 +291,8 @@ const XMEDIA_SOCS = new Set([
   'hi3516dv100', 'hi3516dv300',
   'hi3518cv100', 'hi3518ev100', 'hi3518ev200',
   'hi3519v101',
+  // The Hi3520D DVR/NVR die, likewise (its -nor build needs OpenIPC/u-boot#226).
+  'hi3520dv200',
 ]);
 
 /** The published U-Boot a firmware name resolves to. */

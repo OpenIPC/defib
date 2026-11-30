@@ -288,13 +288,13 @@ async def test_split_image_too_big_for_the_chip(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kwargs, code", [
-    ({"chip": "hi3520dv200"}, 2),
+    ({"chip": "hi3536dv100"}, 2),
     # NAND here is the UBI layout, whose package loader names the mistake.
     ({"nand": True}, 1),
     ({"wipe_rootfs_data": True, "stages": ("rootfs-data",)}, 2),
 ])
 async def test_split_install_refusals(monkeypatch, tmp_path, capsys, kwargs, code):
-    board = "hi3520dv200" if kwargs.get("chip") == "hi3520dv200" else "gk7205v200"
+    board = "hi3536dv100" if kwargs.get("chip") == "hi3536dv100" else "gk7205v200"
     firmware = _split_package(tmp_path / "fw.tgz", board=board)
     with pytest.raises(typer.Exit) as exc:
         await _install(monkeypatch, tmp_path, firmware, **kwargs)
@@ -384,10 +384,10 @@ def test_package_board_and_boot_area_are_data():
     for chip in ("hi3516av100", "hi3516av200", "hi3516av300", "hi3516cv100",
                  "hi3516cv200", "hi3516cv500", "hi3516dv100", "hi3516dv300",
                  "hi3518cv100", "hi3518ev100", "hi3518ev200", "hi3518ev201",
-                 "hi3519v101"):
+                 "hi3519v101", "hi3520dv200"):
         assert supports_nor_split(chip), chip
         assert nor_boot_area(chip) == (0x40000, 0x10000), chip
-    assert not supports_nor_split("hi3520dv200")
+    assert not supports_nor_split("hi3536dv100")
     assert not supports_nor_split("hi3518ev100:hiwatch-ds-i203")
 
     assert nor_boot_area("hi3516cv610") == (0x40000, 0x10000)
