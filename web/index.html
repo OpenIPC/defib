@@ -6,91 +6,77 @@
 <title>defib — Camera Recovery Tool</title>
 <style>
 :root {
-  --bg: #1a1b26; --surface: #24283b; --surface2: #2f3449;
-  --accent: #7aa2f7; --accent2: #bb9af7; --green: #9ece6a;
-  --red: #f7768e; --yellow: #e0af68; --text: #c0caf5; --dim: #565f89;
-  --radius: 8px;
+  color-scheme: dark;
+  --bg: #14161c; --surface: #1c1f27; --surface2: #232734;
+  --accent: #5c70e8; --accent-hover: #7183ec; --green: #75b798;
+  --red: #ea868f; --yellow: #e0b44c; --text: #e6e8ee; --dim: rgba(222,226,230,.72);
+  --line: #2c313d; --radius: .5rem;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-.container { max-width: 700px; margin: 0 auto; padding: 24px 16px; }
-h1 { text-align: center; font-size: 2em; margin-bottom: 4px; }
-h1 span { color: var(--accent); }
-.subtitle { text-align: center; color: var(--dim); margin-bottom: 32px; font-size: 0.95em; }
-.card { background: var(--surface); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
-.card h2 { font-size: 1.1em; margin-bottom: 12px; color: var(--accent2); }
-label { display: block; font-size: 0.85em; color: var(--dim); margin-bottom: 4px; margin-top: 12px; }
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+.container { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
+h1 { text-align: center; font-size: 1.75rem; font-weight: 600; margin-bottom: .35rem; }
+h1 span { color: var(--text); }
+.subtitle { text-align: center; color: var(--dim); margin-bottom: 1.5rem; font-size: .875rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1.6rem 1.75rem 1.5rem; margin-bottom: 1rem; }
+.card h2 { font-size: 1.0625rem; font-weight: 600; margin-bottom: 1.1rem; color: var(--text); }
+label { display: block; font-size: .6875rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--dim); margin-bottom: .35rem; margin-top: 1rem; }
 label:first-child { margin-top: 0; }
 select, input[type="file"] {
-  width: 100%; padding: 10px 12px; background: var(--surface2); border: 1px solid var(--dim);
-  border-radius: var(--radius); color: var(--text); font-size: 0.95em; outline: none;
+  width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--radius); color: var(--text); font: inherit; outline: none;
 }
-select:focus, input:focus { border-color: var(--accent); }
-select option { background: var(--surface2); }
+select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 .2rem rgba(92,112,232,.35); }
+select option { background: var(--surface); }
 .btn {
-  display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px;
-  border: none; border-radius: var(--radius); font-size: 1em; font-weight: 600;
-  cursor: pointer; transition: all 0.15s;
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
+  border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
 }
-.btn-primary { background: var(--accent); color: var(--bg); }
-.btn-primary:hover { filter: brightness(1.15); }
-.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
-.btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--dim); }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:disabled { opacity: .65; cursor: default; }
+.btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--line); }
 .btn-secondary:hover { border-color: var(--accent); }
-.btn-row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
-.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.checkbox-row input { accent-color: var(--accent); width: 16px; height: 16px; }
+.btn-row { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
+.btn-row .btn { flex: 1 1 auto; }
+.checkbox-row { display: flex; align-items: flex-start; gap: .5rem; margin-top: 1rem; }
+.checkbox-row input { accent-color: var(--accent); width: 1rem; height: 1rem; margin-top: .1rem; }
+.checkbox-row label { margin: 0; color: var(--dim); font-size: .875rem; font-weight: 400; letter-spacing: 0; text-transform: none; cursor: pointer; }
 .progress-section { display: none; }
 .progress-section.active { display: block; }
-.stage-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.stage {
-  padding: 6px 14px; border-radius: 20px; font-size: 0.85em; font-weight: 500;
-  background: var(--surface2); color: var(--dim); transition: all 0.2s;
-}
-.stage.active { background: var(--accent); color: var(--bg); }
-.stage.done { background: var(--green); color: var(--bg); }
-.stage.error { background: var(--red); color: var(--bg); }
-.progress-bar-wrap {
-  background: var(--surface2); border-radius: 6px; height: 24px; overflow: hidden; margin: 12px 0;
-}
-.progress-bar {
-  height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2));
-  border-radius: 6px; transition: width 0.15s; width: 0%; display: flex;
-  align-items: center; justify-content: flex-end; padding-right: 8px;
-  font-size: 0.75em; font-weight: 700; color: var(--bg); min-width: 40px;
-}
+.stage-row { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.stage { padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .35rem; font-size: .75rem; color: var(--dim); }
+.stage.active { background: rgba(92,112,232,.16); border-color: var(--accent); color: var(--text); }
+.stage.done { background: rgba(117,183,152,.14); border-color: #2f6f52; color: var(--green); }
+.stage.error { background: rgba(132,32,41,.2); border-color: #842029; color: var(--red); }
+.progress-bar-wrap { background: var(--bg); border-radius: .25rem; height: .5rem; overflow: hidden; margin: 1rem 0; }
+.progress-bar { height: 100%; background: var(--accent); border-radius: .25rem; transition: width .15s; width: 0%; font-size: 0; }
 .log-panel {
-  background: var(--bg); border: 1px solid var(--surface2); border-radius: var(--radius);
-  padding: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 0.82em;
-  max-height: 250px; overflow-y: auto; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .75rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem;
+  max-height: 15rem; overflow-y: auto; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
 }
 .log-panel .info { color: var(--green); }
 .log-panel .warn { color: var(--yellow); }
 .log-panel .error { color: var(--red); }
 .log-panel .dim { color: var(--dim); }
-.status-msg { padding: 12px 16px; border-radius: var(--radius); margin-top: 12px; font-weight: 600; text-align: center; }
-.status-msg.success { background: rgba(158,206,106,0.15); color: var(--green); }
-.status-msg.failure { background: rgba(247,118,142,0.15); color: var(--red); }
-.notice-warn { margin-top: 10px; padding: 12px 14px; border-radius: var(--radius);
-  background: rgba(224,175,104,0.12); border: 1px solid rgba(224,175,104,0.35);
-  font-size: 0.88em; line-height: 1.5; }
-.notice-warn pre { margin: 8px 0; padding: 8px 10px; border-radius: 6px;
-  background: rgba(0,0,0,0.28); overflow-x: auto; font-size: 0.95em; }
-.notice-warn code { background: rgba(0,0,0,0.28); padding: 1px 4px; border-radius: 3px; }
-.unsupported {
-  background: var(--red); color: #fff; padding: 16px; border-radius: var(--radius);
-  text-align: center; margin-bottom: 16px;
-}
+.status-msg { padding: .6rem .75rem; border-radius: var(--radius); margin-top: 1rem; font-size: .875rem; }
+.status-msg.success { background: #193127; color: var(--green); }
+.status-msg.failure { background: #2c0b0e; color: var(--red); }
+.notice-warn { margin-top: .75rem; padding: .65rem .75rem; border-radius: var(--radius);
+  background: #2b220b; border: 1px solid #6b5312; color: var(--yellow); font-size: .8125rem; line-height: 1.5; }
+.notice-warn pre { margin: .5rem 0; padding: .5rem; border-radius: .35rem; background: var(--bg); overflow-x: auto; }
+.notice-warn code { background: var(--bg); padding: .1rem .25rem; border-radius: .2rem; }
+.unsupported { background: #2c0b0e; color: var(--red); border: 1px solid #842029; padding: .75rem; border-radius: var(--radius); text-align: center; margin-bottom: 1rem; font-size: .875rem; }
 .hidden { display: none !important; }
-.chip-count { color: var(--dim); font-size: 0.8em; }
-footer { text-align: center; color: var(--dim); font-size: 0.8em; margin-top: 32px; padding-bottom: 24px; }
-footer a { color: var(--accent); text-decoration: none; }
+.chip-count { color: var(--dim); font-size: .75rem; font-weight: 400; letter-spacing: 0; text-transform: none; }
+footer { text-align: center; color: var(--dim); font-size: .75rem; margin-top: 1rem; padding-bottom: 1rem; }
+footer a { color: var(--accent-hover); text-decoration: none; }
 </style>
 </head>
 <body>
 <div class="container">
-  <h1>⚡ <span>defib</span></h1>
-  <p class="subtitle">Shocking dead devices back to life — WebSerial Edition</p>
+  <h1><span>defib</span></h1>
 
   <div id="unsupported" class="unsupported hidden">
     Your browser does not support WebSerial API. Please use Chrome, Edge, or Opera.
@@ -98,7 +84,7 @@ footer a { color: var(--accent); text-decoration: none; }
 
   <!-- Setup Card -->
   <div id="setup-card" class="card">
-    <h2>Recovery Setup</h2>
+    <h2>Recovery setup</h2>
     <label>Chip Model <span class="chip-count" id="chip-count"></span></label>
     <select id="chip-select"><option value="">Loading...</option></select>
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
@@ -117,23 +103,23 @@ footer a { color: var(--accent); text-decoration: none; }
 
     <label>Serial Port</label>
     <div class="btn-row">
-      <button class="btn btn-secondary" id="port-btn" onclick="selectPort()">Select Serial Port...</button>
+      <button class="btn btn-secondary" id="port-btn" onclick="selectPort()">Select serial port</button>
       <span id="port-name" style="color:var(--dim);align-self:center;font-size:0.9em"></span>
     </div>
 
     <div class="checkbox-row">
       <input type="checkbox" id="break-check">
-      <label for="break-check" style="margin:0">Send Ctrl-C after upload (enter U-Boot console)</label>
+      <label for="break-check" style="margin:0">Open U-Boot console after upload</label>
     </div>
 
     <div class="btn-row">
-      <button class="btn btn-primary" id="start-btn" onclick="startRecovery()" disabled>Start Recovery</button>
+      <button class="btn btn-primary" id="start-btn" onclick="startRecovery()" disabled>Start recovery</button>
     </div>
   </div>
 
   <!-- Progress Card -->
   <div id="progress-card" class="card progress-section">
-    <h2>Recovery Progress</h2>
+    <h2>Recovery progress</h2>
     <div class="stage-row" id="stages">
       <div class="stage" data-stage="handshake">Handshake</div>
       <div class="stage" data-stage="ddr">DDR Init</div>
@@ -164,10 +150,10 @@ footer a { color: var(--accent); text-decoration: none; }
     </div>
 
     <div class="btn-row">
-      <button class="btn btn-secondary" id="dump-flash-btn" onclick="startFlashDump()">Dump Flash</button>
-      <button class="btn btn-secondary" onclick="downloadLog()">Save Log</button>
+      <button class="btn btn-secondary" id="dump-flash-btn" onclick="startFlashDump()">Dump flash</button>
+      <button class="btn btn-secondary" onclick="downloadLog()">Save log</button>
       <button class="btn btn-secondary" onclick="disconnectConsole()">Disconnect</button>
-      <button class="btn btn-secondary" onclick="resetUI()">New Recovery</button>
+      <button class="btn btn-secondary" onclick="resetUI()">New recovery</button>
     </div>
   </div>
 
