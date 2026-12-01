@@ -819,6 +819,7 @@ async function downloadFirmware() {
       setFirmwareDownloadProgress(bytes.length, bytes.length, src.name);
       downloadedFirmware = bytes;
       downloadedChip = chip;
+      firmwareSource = 'openipc';
       firmwareData = bytes;
       status.textContent = `${(bytes.length / 1024).toFixed(0)} KB`;
       btn.textContent = 'Re-download';
