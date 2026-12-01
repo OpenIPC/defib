@@ -28,6 +28,19 @@ select, input[type="file"] {
 }
 select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 .2rem rgba(92,112,232,.35); }
 select option { background: var(--surface); }
+.chip-picker { position: relative; }
+.chip-trigger { width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.chip-trigger::after { content: '▾'; float: right; }
+.chip-trigger:focus-visible, .chip-list:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
+.chip-list { position: absolute; z-index: 10; top: calc(100% + .25rem); width: 100%; max-height: 15rem; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); scrollbar-width: thin; scrollbar-color: #68718b var(--bg); }
+.chip-list::-webkit-scrollbar { width: .65rem; }
+.chip-list::-webkit-scrollbar-track { background: var(--bg); }
+.chip-list::-webkit-scrollbar-thumb { background: #68718b; border: 2px solid var(--bg); border-radius: .5rem; }
+.chip-option { padding: .5rem .75rem; cursor: pointer; }
+.chip-option:hover, .chip-option.active { background: var(--surface2); }
+.chip-option[aria-selected="true"] { color: #aab8ff; }
+input[type="file"]::file-selector-button { margin-right: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; }
+input[type="file"]::file-selector-button:hover { border-color: var(--accent); }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
   border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
@@ -89,8 +102,12 @@ footer a { color: var(--accent-hover); text-decoration: none; }
   <!-- Setup Card -->
   <div id="setup-card" class="card">
     <h2>Recovery setup</h2>
-    <label>Chip Model <span class="chip-count" id="chip-count"></span></label>
-    <select id="chip-select"><option value="">Loading...</option></select>
+    <label id="chip-label">Chip Model <span class="chip-count" id="chip-count"></span></label>
+    <div class="chip-picker">
+      <select id="chip-select" hidden tabindex="-1" aria-hidden="true"><option value="">Loading...</option></select>
+      <button type="button" class="chip-trigger" id="chip-trigger" role="combobox" aria-labelledby="chip-label chip-trigger" aria-expanded="false" aria-controls="chip-list" aria-haspopup="listbox">Loading...</button>
+      <div class="chip-list" id="chip-list" role="listbox" aria-labelledby="chip-label" hidden></div>
+    </div>
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
 
     <label>U-Boot image</label>
@@ -666,11 +683,88 @@ function initChipSelector() {
   document.getElementById('chip-count').textContent =
     `(${usable} of ${unique.length} supported in browser)`;
   sel.onchange = onChipChanged;
+  initCustomChipSelector(sel);
   // Warm the release index so availability reflects what OpenIPC actually
   // publishes today rather than the hardcoded fallback list. Refresh only if
   // nothing has been loaded yet — onChipChanged() clears firmwareData, and
   // this must not discard an image the user already downloaded or picked.
   loadFirmwareIndex().then(() => { if (!firmwareData) onChipChanged(); }, () => {});
+}
+
+function initCustomChipSelector(select) {
+  const trigger = document.getElementById('chip-trigger');
+  const list = document.getElementById('chip-list');
+  let active = 0;
+  let search = '';
+  let searchTimer;
+  const options = Array.from(select.options);
+  const nodes = options.map((option, index) => {
+    const item = document.createElement('div');
+    item.id = `chip-option-${index}`;
+    item.className = 'chip-option';
+    item.setAttribute('role', 'option');
+    item.textContent = option.textContent;
+    item.addEventListener('click', () => choose(index));
+    list.appendChild(item);
+    return item;
+  });
+  function highlight(index) {
+    active = Math.max(0, Math.min(index, nodes.length - 1));
+    nodes.forEach((node, i) => {
+      node.classList.toggle('active', i === active);
+      node.setAttribute('aria-selected', String(i === select.selectedIndex));
+    });
+    trigger.setAttribute('aria-activedescendant', nodes[active].id);
+    if (!list.hidden) nodes[active].scrollIntoView({ block: 'nearest' });
+  }
+  function open() {
+    list.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    highlight(select.selectedIndex);
+  }
+  function close() {
+    list.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-activedescendant');
+  }
+  function choose(index) {
+    const changed = select.selectedIndex !== index;
+    select.selectedIndex = index;
+    trigger.textContent = options[index].textContent;
+    close();
+    trigger.focus();
+    if (changed) select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  trigger.textContent = options[select.selectedIndex].textContent;
+  trigger.addEventListener('click', () => list.hidden ? open() : close());
+  trigger.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) open();
+      else highlight(active + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (!list.hidden && (event.key === 'Home' || event.key === 'End')) {
+      event.preventDefault();
+      highlight(event.key === 'Home' ? 0 : nodes.length - 1);
+    } else if (!list.hidden && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      choose(active);
+    } else if (!list.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    } else if (!list.hidden && event.key === 'Tab') close();
+    else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key !== ' ') {
+      event.preventDefault();
+      if (list.hidden) open();
+      clearTimeout(searchTimer);
+      search += event.key.toLowerCase();
+      searchTimer = setTimeout(() => { search = ''; }, 700);
+      const index = options.findIndex(option => option.textContent.toLowerCase().startsWith(search));
+      if (index >= 0) highlight(index);
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.chip-picker')) close();
+  });
 }
 
 async function selectPort() {
