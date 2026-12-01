@@ -20,6 +20,7 @@ import asyncio
 import logging
 import re
 import time
+import zlib
 from typing import Callable
 
 from defib.transport.base import Transport, TransportTimeout
@@ -379,7 +380,10 @@ def detect_flash_from_text(text: str) -> int | None:
     # Look for flash size patterns like "Chip:16MB", "total size: 16MB"
     # Use word-boundary-aware regex to avoid matching "128MB" as "8MB"
     # Search for patterns in flash-related context (near "chip", "flash", "size", "nor")
-    for m in re.finditer(r"(?:chip|flash|size|nor)[^0-9]*?(\d+)\s*mb", text, re.IGNORECASE):
+    # Mainline U-Boot's sf probe ends "..., total 8 MiB"; HiSilicon's says MB.
+    for m in re.finditer(
+        r"(?:chip|flash|size|nor|total)[^0-9]*?(\d+)\s*mi?b\b", text, re.IGNORECASE,
+    ):
         mb = int(m.group(1))
         if mb in (4, 8, 16, 32, 64):
             return mb * 1024 * 1024
@@ -861,3 +865,202 @@ async def dump_flash(
         on_log(msg)
 
     return offset
+
+
+# tftpput sends 8 MiB in a few seconds on a 100 Mbit link; allow for a slow
+# one (10 Mbit half duplex, retransmits) on top of a floor for small flashes.
+TFTPPUT_MIN_TIMEOUT = 60.0
+TFTPPUT_BYTES_PER_SECOND = 200 * 1024
+UPLOAD_NAME = "defib-flash-dump.bin"
+
+
+# What U-Boot prints when a tftpput cannot succeed; seeing one ends the wait
+# for the upload early.
+_TFTPPUT_FAILURES = (
+    "unknown command", "retry count exceeded", "tftp error", "could not",
+    "no ethernet found", "usage:",
+)
+
+
+async def _tftpput(
+    transport: Transport, proto: object, command: str, timeout: float,
+) -> tuple[bytes | None, str]:
+    """Run ``tftpput`` and wait for its upload to arrive in full.
+
+    Completion is the upload itself, not a prompt: a prompt seen right
+    after the command was sent may belong to the command before it, and the
+    console says nothing about the data until the transfer is over. The
+    console is watched only for failures, to stop waiting early.
+    """
+    from defib.network.tftp_server import TFTPServerProtocol
+
+    assert isinstance(proto, TFTPServerProtocol)
+    try:
+        avail = await transport.bytes_waiting()
+        if avail:
+            await transport.read(avail, timeout=0.1)
+    except Exception:
+        pass
+    await transport.write((command + "\r").encode("ascii"))
+
+    upload = asyncio.ensure_future(proto.wait_for_upload(UPLOAD_NAME, timeout=timeout))
+    console = bytearray()
+    try:
+        while not upload.done():
+            try:
+                chunk = await transport.read(4096, timeout=0.2)
+            except TransportTimeout:
+                continue
+            console.extend(chunk)
+            text = console.decode("ascii", errors="replace").lower()
+            if any(f in text for f in _TFTPPUT_FAILURES):
+                # Let a retrying client finish printing before reporting.
+                if b"# " not in console[-128:]:
+                    console.extend(await _read_until_prompt(transport, timeout=5.0))
+                return None, console.decode("ascii", errors="replace")
+        data = upload.result()
+    finally:
+        if not upload.done():
+            upload.cancel()
+    # U-Boot prints its summary and prompt after the last ACK; that may have
+    # been read already, while the upload was being marked complete.
+    if b"# " not in console[-128:]:
+        console.extend(await _read_until_prompt(transport, timeout=10.0))
+    return data, console.decode("ascii", errors="replace")
+
+
+async def dump_flash_tftp(
+    transport: Transport,
+    output_path: str,
+    *,
+    server_ip: str,
+    device_ip: str | None = None,
+    tftp_port: int = 69,
+    bind_addr: str = "0.0.0.0",
+    flash_size: int | None = None,
+    ram_addr: int | None = None,
+    chip: str = "",
+    env: dict[str, str] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
+    boot_log: str = "",
+) -> int:
+    """Dump the whole SPI flash through U-Boot's ``tftpput`` instead of md.b.
+
+    U-Boot reads the flash into RAM and checksums it there, then uploads the
+    RAM copy to a TFTP server defib runs for the purpose; the file is written
+    only when its CRC32 equals the device's. About 300 times faster than the
+    hex dump over 115200 baud. It needs a U-Boot built with ``tftpput``
+    (OpenIPC's, not most vendor ones) and ``crc32``, and the board on a
+    network that reaches this host.
+
+    ``server_ip`` is this host's address as the board sees it (U-Boot's
+    ``serverip``); the server itself listens on ``bind_addr``. A ``tftp_port``
+    other than 69 is set as U-Boot's ``tftpdstp``, which only a U-Boot built
+    with CONFIG_TFTP_PORT honours (OpenIPC's Xiongmai RAM build is); it lets
+    the dump run without root. ``env`` holds further runtime-only settings
+    (e.g. ``ethaddr``); nothing is saved.
+    """
+    from pathlib import Path
+
+    from defib.network.tftp_server import start_tftp_server
+
+    if ram_addr is None:
+        if chip:
+            ram_addr = _exact_ram_staging_addr(chip)
+        if ram_addr is None:
+            ram_addr = await detect_ram_staging_addr(transport, on_log)
+    if on_log:
+        on_log(f"RAM staging address: 0x{ram_addr:08x}")
+
+    if flash_size is None:
+        flash_size = await detect_flash(transport, on_log, boot_log=boot_log)
+        if flash_size is None:
+            raise RuntimeError("Could not detect flash size. Specify manually with --size.")
+
+    probe = await send_command(transport, "sf probe 0", timeout=5.0, wait_for="# ")
+    if "error" in probe.lower() or "fail" in probe.lower():
+        raise RuntimeError(f"sf probe failed: {probe.strip()}")
+
+    if on_log:
+        on_log(f"Reading {flash_size // 1024} KiB of flash into RAM...")
+    resp = await send_command(
+        transport, f"sf read 0x{ram_addr:x} 0x0 0x{flash_size:x}",
+        timeout=SF_READ_TIMEOUT, wait_for="# ",
+    )
+    if not sf_read_ok(resp):
+        raise RuntimeError(f"sf read failed or timed out. Response: {resp.strip()[-200:]}")
+
+    crc_timeout = max(10.0, flash_size / (1024 * 1024) * 3)
+    device_crc = await _get_device_crc32(transport, ram_addr, flash_size, crc_timeout)
+    if device_crc is None:
+        raise RuntimeError(
+            "U-Boot gave no crc32 of the RAM copy, so an upload could not be checked"
+        )
+    if on_log:
+        on_log(f"Device CRC32 of the RAM copy: {device_crc:08x}")
+
+    settings: dict[str, str] = dict(env or {})
+    settings["serverip"] = server_ip
+    if device_ip:
+        settings["ipaddr"] = device_ip
+    if tftp_port != 69:
+        settings["tftpdstp"] = str(tftp_port)
+    from defib.uboot_env import parse_printenv_value
+
+    for key, value in settings.items():
+        # Read each one back: a line typed while U-Boot was still printing
+        # can lose characters in the UART FIFO and set something else.
+        for _ in range(3):
+            await send_command(transport, f"setenv {key} {value}", timeout=3.0, wait_for="# ")
+            reply = await send_command(transport, f"printenv {key}", timeout=3.0, wait_for="# ")
+            if parse_printenv_value(reply, key) == value:
+                break
+        else:
+            raise RuntimeError(f"Could not set U-Boot {key}={value}")
+
+    # Every 64 KiB: a callback per 1468-byte block floods a terminal.
+    reported = -1
+
+    def upload_progress(_name: str, received: int) -> None:
+        nonlocal reported
+        step = received >> 16
+        if on_progress and (step != reported or received == flash_size):
+            reported = step
+            on_progress(received, flash_size)
+
+    server, proto = await start_tftp_server(
+        bind_addr=bind_addr, port=tftp_port,
+        uploads={UPLOAD_NAME: flash_size}, on_upload_progress=upload_progress,
+    )
+    try:
+        if on_log:
+            on_log(f"tftpput to {server_ip}:{tftp_port}...")
+        timeout = TFTPPUT_MIN_TIMEOUT + flash_size / TFTPPUT_BYTES_PER_SECOND
+        data, console = await _tftpput(
+            transport, proto,
+            f"tftpput 0x{ram_addr:x} 0x{flash_size:x} {UPLOAD_NAME}", timeout,
+        )
+    finally:
+        server.close()
+
+    if data is None:
+        raise RuntimeError(
+            "No upload arrived. Check that the board reaches "
+            f"{server_ip}:{tftp_port} (U-Boot said: {console.strip()[-300:]})"
+        )
+    if len(data) != flash_size:
+        raise RuntimeError(f"Upload is {len(data)} bytes, expected {flash_size}")
+    host_crc = zlib.crc32(data) & 0xFFFFFFFF
+    if host_crc != device_crc:
+        raise RuntimeError(
+            f"Uploaded image CRC32 {host_crc:08x} differs from the device's {device_crc:08x}"
+        )
+
+    out = Path(output_path)
+    tmp = out.with_name(out.name + ".part")
+    tmp.write_bytes(data)
+    tmp.replace(out)
+    if on_log:
+        on_log(f"CRC32 {host_crc:08x} matches the device")
+    return len(data)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from defib.vendors.base import LogCallback, ProgressCallback, UBootBootstrap
 from defib.vendors.hikvision import HikvisionUBootBootstrap
+from defib.vendors.xiongmai import XiongmaiUBootBootstrap
 
 BootstrapFactory = Callable[..., UBootBootstrap]
 
@@ -30,6 +31,7 @@ class StockUBootTarget:
 
 _BOOTSTRAPS: dict[str, BootstrapFactory] = {
     "hikvision": HikvisionUBootBootstrap,
+    "xiongmai": XiongmaiUBootBootstrap,
 }
 
 _STOCK_UBOOT_TARGETS: dict[str, StockUBootTarget] = {

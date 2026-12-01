@@ -227,7 +227,12 @@ ship in-tree or publish an entry point in the `defib.protocols` group —
 Vendor U-Boot bootstraps are not boot-ROM protocols and do not register through
 `defib.protocols`. Add an implementation under `src/defib/vendors/` and an exact
 target selector in `vendors/registry.py`; `defib list-chips` exposes registered
-vendor-migration selectors alongside profile/protocol chip names.
+vendor-migration selectors alongside profile/protocol chip names. The
+`xiongmai` handler (`vendors/xiongmai.py`: XM password gate, `loady` + `bootm`
+of OpenIPC's RAM U-Boot uImage) has no install selector yet; only
+`dump-flash -c xm530v200 --chainload` uses it, together with `--tftp`
+(`dump_flash_tftp()`: `tftpput` to defib's own server, which takes WRQ uploads
+only for the filenames the caller names).
 
 **Power controllers are not.** Despite the `[project.entry-points."defib.power"]`
 block in pyproject.toml, nothing reads that group;

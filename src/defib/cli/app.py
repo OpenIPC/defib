@@ -834,11 +834,24 @@ def dump_flash_cmd(
     wait: float = typer.Option(30.0, "--wait", help="USB-recovery chips: seconds to wait for the board to enumerate"),
     usb_path: str = typer.Option("", "--usb-path", help="USB-recovery chips: pin to one physical port path (e.g. 1-4.2)"),
     power_cycle: bool = typer.Option(False, "--power-cycle", help="Auto power-cycle via the configured controller"),
+    tftp: str = typer.Option("", "--tftp", help="Upload the dump with U-Boot's tftpput to this host address (as the board sees it) instead of md.b over UART. Needs an OpenIPC U-Boot."),
+    device_ip: str = typer.Option("", "--device-ip", help="With --tftp: the board's IP (U-Boot ipaddr); kept as set if empty"),
+    tftp_port: int = typer.Option(69, "--tftp-port", help="With --tftp: UDP port to receive on; not 69 needs a U-Boot with CONFIG_TFTP_PORT (the Xiongmai RAM build), and then no root"),
+    chainload: str = typer.Option("", "--chainload", help="Xiongmai (-c xm530v200): OpenIPC RAM U-Boot uImage to start from the stock U-Boot first"),
+    poe_port_override: str = typer.Option("", "--poe-port", help="Explicit PoE port (e.g. ether4) for --power-cycle"),
 ) -> None:
     """Dump flash contents.
 
     For most chips this drives a U-Boot serial console, so U-Boot must
     already be running (connect first, or use after 'defib burn').
+
+    With --tftp the image travels over Ethernet (U-Boot tftpput to a TFTP
+    server defib runs) and is kept only if its CRC32 matches the device's:
+    seconds instead of the best part of an hour.
+
+    Xiongmai cameras: -c xm530v200 --chainload u-boot-xm530v200-ram.img
+    gets past the stock U-Boot's password, loads OpenIPC's RAM U-Boot with
+    loady and starts it with bootm; nothing is written to flash.
 
     Chips whose boot ROM only answers on USB (Rockchip, GM8126) are read
     directly over USB instead — pass -c, along with --ddr/--usbplug on
@@ -849,6 +862,8 @@ def dump_flash_cmd(
     asyncio.run(_dump_flash_async(
         port, output_file, size, output, chip, partition,
         ddr, usbplug, loader, wait, usb_path, power_cycle,
+        tftp=tftp, device_ip=device_ip, tftp_port=tftp_port,
+        chainload=chainload, poe_port_override=poe_port_override,
     ))
 
 
@@ -857,17 +872,37 @@ async def _dump_flash_async(
     chip: str = "", partition: str = "",
     ddr: str = "", usbplug: str = "", loader: str = "",
     wait: float = 30.0, usb_path: str = "", power_cycle: bool = False,
+    *,
+    tftp: str = "", device_ip: str = "", tftp_port: int = 69,
+    chainload: str = "", poe_port_override: str = "",
 ) -> None:
     import json as json_mod
 
     from rich.console import Console
 
-    from defib.flashdump import FLASH_SIZES, dump_flash
+    from defib.flashdump import FLASH_SIZES, dump_flash, dump_flash_tftp
     from defib.transport.serial_platform import create_transport, normalize_port_name
+    from defib.vendors.xiongmai import XM_CHAINLOAD_ADDR
 
     console = Console()
 
-    if chip and _recovery_mode_or_exit(chip, output) == "usb":
+    def fail(msg: str, code: int = 1) -> NoReturn:
+        if output == "json":
+            print(json_mod.dumps({"event": "error", "message": msg}))
+        else:
+            console.print(f"[red]{msg}[/red]")
+        raise typer.Exit(code)
+
+    xm_chip = chip.lower() in XM_CHAINLOAD_ADDR
+    if chainload and not xm_chip:
+        fail(
+            "--chainload starts from a Xiongmai stock U-Boot; pass -c with one of: "
+            + ", ".join(sorted(XM_CHAINLOAD_ADDR))
+        )
+    if (device_ip or tftp_port != 69) and not tftp:
+        fail("--device-ip and --tftp-port go with --tftp")
+
+    if chip and not xm_chip and _recovery_mode_or_exit(chip, output) == "usb":
         if _is_grainmedia(chip):
             from defib.grainmedia.cli import dump_flash as grainmedia_dump
 
@@ -931,11 +966,25 @@ async def _dump_flash_async(
             console.print(f"  {msg}")
 
     try:
-        bytes_dumped = await dump_flash(
-            transport, output_file,
-            flash_size=flash_size, chip=chip,
-            on_progress=on_progress, on_log=on_log,
-        )
+        env: dict[str, str] = {}
+        if chainload:
+            env = await _xm_chainload(
+                transport, chip, chainload, power_cycle, poe_port_override,
+                on_log, output,
+            )
+        if tftp:
+            bytes_dumped = await dump_flash_tftp(
+                transport, output_file,
+                server_ip=tftp, device_ip=device_ip or None, tftp_port=tftp_port,
+                flash_size=flash_size, chip=chip, env=env,
+                on_progress=on_progress, on_log=on_log,
+            )
+        else:
+            bytes_dumped = await dump_flash(
+                transport, output_file,
+                flash_size=flash_size, chip=chip,
+                on_progress=on_progress, on_log=on_log,
+            )
         if output == "human":
             console.print(f"\n\n[green bold]Done![/green bold] {bytes_dumped} bytes saved to {output_file}")
         elif output == "json":
@@ -948,6 +997,45 @@ async def _dump_flash_async(
         raise typer.Exit(1)
     finally:
         await transport.close()
+
+
+async def _xm_chainload(
+    transport: Transport, chip: str, image_path: str, power_cycle: bool,
+    poe_port: str, on_log: Callable[[str], None], output: str,
+) -> dict[str, str]:
+    """Bring a Xiongmai board from its stock U-Boot to OpenIPC's, in RAM.
+
+    Returns the runtime environment the OpenIPC U-Boot should get (the
+    board's own MAC instead of a random one).
+    """
+    from pathlib import Path
+
+    from defib.vendors.xiongmai import XM_CHAINLOAD_ADDR, XiongmaiUBootBootstrap
+
+    image = Path(image_path).read_bytes()
+    if image[:4] != b"\x27\x05\x19\x56":
+        raise RuntimeError(
+            f"{image_path} is not a legacy uImage: the stock U-Boot starts it with bootm"
+        )
+    if power_cycle:
+        from defib.power.factory import power_controller_from_env
+
+        controller = power_controller_from_env()
+        try:
+            on_log(f"Power-cycling {poe_port or '(controller default)'}")
+            await controller.power_cycle(poe_port)
+        finally:
+            await controller.close()
+
+    bootstrap = XiongmaiUBootBootstrap(
+        XM_CHAINLOAD_ADDR[chip.lower()], on_log=on_log,
+    )
+    result = await bootstrap.bootstrap(transport, image, filename=Path(image_path).name)
+    if not result.recovery.success:
+        raise RuntimeError(result.recovery.error or "chainload failed")
+    if result.chainloaded:
+        on_log("OpenIPC U-Boot running from RAM")
+    return dict(result.preserved_env)
 
 
 @app.command()
