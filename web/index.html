@@ -119,7 +119,6 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); ba
 .status-msg { padding: .6rem .75rem; border-radius: var(--radius); margin-top: 1rem; font-size: .875rem; }
 .status-msg.status-in { animation: panel-in .2s ease; }
 .status-msg.success { background: #193127; color: var(--green); }
-.status-msg.failure { background: #2c0b0e; color: var(--red); }
 .notice-warn { margin-top: .75rem; padding: .65rem .75rem; border-radius: var(--radius);
   background: #2b220b; border: 1px solid #6b5312; color: var(--yellow); font-size: .8125rem; line-height: 1.5; }
 .notice-warn a { color: inherit; text-decoration: underline; }
@@ -1068,12 +1067,18 @@ function fail(msg) {
 
 function showResult(success, msg) {
   const el = document.getElementById('status-msg');
-  el.className = 'status-msg ' + (success ? 'success' : 'failure');
+  if (!success) {
+    el.className = '';
+    el.textContent = '';
+    fail(msg);
+    return;
+  }
+  el.className = 'status-msg success';
   el.textContent = msg;
   el.classList.remove('status-in');
   void el.offsetWidth;
   el.classList.add('status-in');
-  setRecoveryHint(msg, success ? 'success' : 'error');
+  setRecoveryHint(msg, 'success');
 }
 
 async function resetUI() {
@@ -1107,9 +1112,11 @@ async function startRecovery() {
 
   const startTime = Date.now();
   let success = false;
+  let portOpened = false;
 
   try {
     await openPort(selectedPort);
+    portOpened = true;
 
     if (V500_SOCS.has(chip)) {
       if (!await v500Handshake()) { showResult(false, 'Handshake failed'); return; }
@@ -1121,7 +1128,7 @@ async function startRecovery() {
       success = await cv6xxSendFirmware(firmwareData);
     } else {
       const profile = PROFILES[chip];
-      if (!profile) { log('No profile for chip: ' + chip, 'error'); showResult(false, 'Unknown chip'); return; }
+      if (!profile) { showResult(false, 'Unknown chip: ' + chip); return; }
       if (!await standardHandshake()) { showResult(false, 'Handshake failed'); return; }
       completeStage('handshake');
       success = await standardSendFirmware(firmwareData, profile, chip);
@@ -1171,8 +1178,10 @@ async function startRecovery() {
       showResult(false, 'Recovery failed — check log for details');
     }
   } catch (e) {
-    log('Error: ' + e.message, 'error');
-    showResult(false, 'Error: ' + e.message);
+    const message = portOpened
+      ? 'Recovery failed: ' + e.message
+      : 'Could not open the serial port: ' + e.message + ' — close other apps using it and select the port again.';
+    showResult(false, message);
   }
   await closePort();
 }
