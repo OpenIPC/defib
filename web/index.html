@@ -18,7 +18,7 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 h1 { display: flex; align-items: baseline; justify-content: center; gap: .25rem; margin-bottom: 1.5rem; font-size: 1rem; font-weight: 400; }
 h1 img { width: 7.25rem; height: 2rem; align-self: center; }
 h1 span { color: var(--text); font-size: .8125rem; font-weight: 400; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1.6rem 1.75rem 1.5rem; margin-bottom: 1rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1.6rem 1.75rem 1.5rem; margin-bottom: 1rem; animation: card-in .26s ease both; }
 .card h2 { font-size: 1.0625rem; font-weight: 600; margin-bottom: 1.1rem; color: var(--text); }
 label { display: block; font-size: .6875rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--dim); margin-bottom: .35rem; margin-top: 1rem; }
 label:first-child { margin-top: 0; }
@@ -44,21 +44,25 @@ select option { background: var(--surface); }
 .chip-option[aria-selected="true"] { color: #aab8ff; font-weight: 600; }
 input[type="file"]::file-selector-button { margin-right: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
 input[type="file"]::file-selector-button:hover { border-color: var(--accent); background: #2b3040; }
-.source-tabs { display: inline-flex; gap: .2rem; padding: .2rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: .75rem; }
-.source-tab { padding: .4rem .7rem; border: 0; border-radius: .35rem; background: transparent; color: var(--dim); font: inherit; font-size: .8125rem; cursor: pointer; transition: background-color .16s ease, color .16s ease; }
-.source-tab:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
-.source-tab.active { background: var(--surface2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
-.source-panel-inner { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
-.source-panel-inner .btn { flex: 0 0 auto; }
+.source-block { padding: .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color .2s ease, box-shadow .2s ease, background-color .2s ease; }
+.source-block:not(.hidden) { animation: panel-in .24s ease both; }
+.source-block.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(92,112,232,.25); }
+.source-heading { display: flex; align-items: center; gap: .5rem; margin-bottom: .45rem; color: var(--dim); font-size: .6875rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
+.source-badge { padding: .1rem .35rem; border-radius: .25rem; background: rgba(92,112,232,.18); color: #aab8ff; font-size: .625rem; letter-spacing: .04em; }
+.source-divider { display: flex; align-items: center; gap: .6rem; margin: .65rem 0; color: var(--dim); font-size: .75rem; }
+.source-divider::before, .source-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.source-controls { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.source-controls .btn { flex: 0 0 auto; }
 .fw-progress { flex: 1 1 12rem; min-width: 10rem; }
 .fw-progress .progress-label { margin-top: 0; color: var(--dim); font-size: .75rem; }
 .fw-progress .progress-bar-wrap { margin: .35rem 0 0; }
 .fw-progress .progress-bar.indeterminate { width: 35% !important; animation: fw-indeterminate 1.1s ease-in-out infinite; }
 #fw-status { color: var(--green); font-size: .8em; white-space: nowrap; }
-.recovery-hint { margin-bottom: .75rem; padding: .6rem .75rem; background: var(--surface2); border: 1px solid #3c4560; border-left: 3px solid var(--accent-hover); border-radius: var(--radius); font-size: .8125rem; line-height: 1.5; }
-.recovery-hint.warn { border-left-color: var(--yellow); }
-.recovery-hint.error { border-left-color: var(--red); }
-.recovery-hint.success { border-left-color: var(--green); }
+.recovery-hint { margin-bottom: .75rem; padding: .6rem .75rem; background: var(--surface2); border: 1px solid #3c4560; border-left: 3px solid var(--accent-hover); border-radius: var(--radius); font-size: .8125rem; line-height: 1.5; transition: background-color .2s ease, border-color .2s ease, color .2s ease; }
+.recovery-hint.hint-in { animation: hint-in .24s ease; }
+.recovery-hint.warn { background: #2b220b; border-color: #6b5312; border-left-color: var(--yellow); color: var(--yellow); }
+.recovery-hint.error { background: #2c0b0e; border-color: #842029; border-left-color: var(--red); color: var(--red); }
+.recovery-hint.success { background: #193127; border-color: #2f6f52; border-left-color: var(--green); color: var(--green); }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
   border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
@@ -70,9 +74,19 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); ba
 .btn-secondary:hover:not(:disabled) { background: #2b3040; border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 .35rem .8rem rgba(0,0,0,.35); }
 .btn:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
 .btn:disabled { opacity: .65; cursor: default; }
+@keyframes card-in { from { opacity: 0; transform: translateY(.5rem); } to { opacity: 1; transform: none; } }
+@keyframes panel-in { from { opacity: 0; transform: translateY(.35rem); } to { opacity: 1; transform: none; } }
+@keyframes hint-in { from { opacity: .35; transform: translateY(-.25rem); } to { opacity: 1; transform: none; } }
+@keyframes stage-in { from { transform: scale(.94); } to { transform: none; } }
+@keyframes bar-sheen { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
 @keyframes fw-indeterminate { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) {
-  .btn, .chip-trigger, .chip-trigger::after, .chip-list, .chip-option, .progress-bar, .fw-progress .progress-bar { transition: none; animation: none; }
+  .card, .source-block, .recovery-hint.hint-in, .console-section, .status-msg.status-in,
+  .stage.active, .stage.done, .stage.error,
+  .progress-bar::after, .btn, .chip-trigger, .chip-trigger::after, .chip-list,
+  .chip-option, .progress-bar, .fw-progress .progress-bar {
+    transition: none; animation: none;
+  }
   .btn:hover:not(:disabled), .btn:active:not(:disabled) { transform: none; box-shadow: none; }
 }
 .btn-row { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
@@ -82,13 +96,14 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); ba
 .progress-section { display: none; }
 .progress-section.active { display: block; }
 .stage-row { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
-.stage { padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .35rem; font-size: .75rem; color: var(--dim); }
-.stage.active { background: rgba(92,112,232,.16); border-color: var(--accent); color: var(--text); }
-.stage.done { background: rgba(117,183,152,.14); border-color: #2f6f52; color: var(--green); }
-.stage.error { background: rgba(132,32,41,.2); border-color: #842029; color: var(--red); }
+.stage { padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .35rem; font-size: .75rem; color: var(--dim); transition: background-color .2s ease, border-color .2s ease, color .2s ease, transform .2s ease; }
+.stage.active { background: rgba(92,112,232,.16); border-color: var(--accent); color: var(--text); animation: stage-in .22s ease both; }
+.stage.done { background: rgba(117,183,152,.14); border-color: #2f6f52; color: var(--green); animation: stage-in .22s ease both; }
+.stage.error { background: rgba(132,32,41,.2); border-color: #842029; color: var(--red); animation: stage-in .22s ease both; }
 .progress-label { margin-top: 1rem; font-size: .8125rem; color: var(--text); }
 .progress-bar-wrap { background: var(--bg); border-radius: .25rem; height: .5rem; overflow: hidden; margin: .5rem 0 1rem; }
-.progress-bar { height: 100%; background: var(--accent); border-radius: .25rem; transition: width .15s; width: 0%; }
+.progress-bar { position: relative; height: 100%; background: var(--accent); border-radius: .25rem; overflow: hidden; transition: width .25s ease, background-color .2s ease; width: 0%; }
+.progress-bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.22), transparent); animation: bar-sheen 1.6s linear infinite; }
 .log-panel {
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
   padding: .75rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem;
@@ -98,10 +113,11 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); ba
 .log-panel .warn { color: var(--yellow); }
 .log-panel .error { color: var(--red); }
 .log-panel .dim { color: #8e929e; }
-.console-section { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.console-section { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; animation: panel-in .24s ease both; }
 .console-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
 .console-controls input { flex: 1 1 12rem; min-width: 0; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: .8125rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 .status-msg { padding: .6rem .75rem; border-radius: var(--radius); margin-top: 1rem; font-size: .875rem; }
+.status-msg.status-in { animation: panel-in .2s ease; }
 .status-msg.success { background: #193127; color: var(--green); }
 .status-msg.failure { background: #2c0b0e; color: var(--red); }
 .notice-warn { margin-top: .75rem; padding: .65rem .75rem; border-radius: var(--radius);
@@ -136,12 +152,9 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
 
     <label>U-Boot image</label>
-    <div id="fw-source" class="source-tabs hidden" role="tablist" aria-label="U-Boot image source">
-      <button type="button" class="source-tab" id="fw-tab-openipc" role="tab" aria-selected="false" aria-controls="fw-auto" onclick="setFirmwareSource('openipc')">OpenIPC build</button>
-      <button type="button" class="source-tab active" id="fw-tab-local" role="tab" aria-selected="true" aria-controls="fw-manual" onclick="setFirmwareSource('local')">Local file</button>
-    </div>
-    <div id="fw-auto" class="hidden" role="tabpanel" aria-labelledby="fw-tab-openipc">
-      <div class="source-panel-inner">
+    <div id="fw-auto" class="source-block hidden">
+      <div class="source-heading">OpenIPC build <span id="fw-selected-openipc" class="source-badge hidden">Selected</span></div>
+      <div class="source-controls">
         <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()">Download from OpenIPC</button>
         <div id="fw-progress" class="fw-progress hidden">
           <div class="progress-label" id="fw-progress-label" role="status" aria-live="polite">0%</div>
@@ -152,7 +165,9 @@ footer a { color: var(--accent-hover); text-decoration: none; }
         <span id="fw-status"></span>
       </div>
     </div>
-    <div id="fw-manual" role="tabpanel" aria-labelledby="fw-tab-local">
+    <div id="fw-divider" class="source-divider hidden"><span>or your own build</span></div>
+    <div id="fw-manual" class="source-block">
+      <div class="source-heading">Local file <span id="fw-selected-local" class="source-badge">Selected</span></div>
       <input type="file" id="file-input" accept=".bin,.img">
     </div>
     <div id="fw-hint" style="font-size:.8em;color:var(--dim);margin-top:.35rem"></div>
@@ -304,15 +319,22 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // Protocol: Standard HiSilicon
 // ============================================================
 async function sendFrameWithRetry(data, retries, timeoutMs) {
+  let sawNak = false;
   for (let i = 0; i < retries; i++) {
     serialFlush();
     await serialWrite(data);
     try {
       const ack = await serialRead(1, timeoutMs);
       if (ack[0] === 0xaa) return true;
+      if (ack[0] === 0x55) {
+        sawNak = true;
+        setRecoveryHint('Device rejected a frame (NAK) — check the image variant.', 'error');
+      }
     } catch (e) { /* timeout, retry */ }
   }
-  setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
+  setRecoveryHint(sawNak
+    ? 'Device kept rejecting frames (NAK) — check the image variant.'
+    : 'No ACK from the device — check the cable and retry recovery.', 'error');
   return false;
 }
 
@@ -401,18 +423,28 @@ async function standardSendFirmware(firmware, profile, chip) {
 async function sendFrmWaitAck(data, timeoutMs = 4000) {
   await serialWrite(data);
   let retries = 0;
+  let sawNak = false;
   const start = Date.now();
+  const failedHint = () => setRecoveryHint(sawNak
+    ? 'Device kept rejecting frames (NAK) — check the image variant.'
+    : 'No ACK from the device — check the cable and retry recovery.', 'error');
   while (Date.now() - start < timeoutMs && retries < 10) {
     try {
       const r = await serialRead(1, timeoutMs);
       if (r[0] === 0xaa) return true;
-      if (r[0] === 0x55) { await serialWrite(data); retries++; continue; } // NAK
+      if (r[0] === 0x55) {
+        sawNak = true;
+        setRecoveryHint('Device rejected a frame (NAK) — check the image variant.', 'error');
+        await serialWrite(data);
+        retries++;
+        continue;
+      }
     } catch (e) {
-      setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
+      failedHint();
       return false;
     }
   }
-  setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
+  failedHint();
   return false;
 }
 
@@ -745,8 +777,8 @@ async function downloadFirmware() {
 
 function onChipChanged() {
   const chip = document.getElementById('chip-select').value;
-  const sourceTabs = document.getElementById('fw-source');
   const autoDiv = document.getElementById('fw-auto');
+  const divider = document.getElementById('fw-divider');
   const hint = document.getElementById('fw-hint');
   const btn = document.getElementById('fw-download-btn');
   const status = document.getElementById('fw-status');
@@ -776,8 +808,8 @@ function onChipChanged() {
       `Start it before you power-cycle the camera. ` +
       `<a href="https://github.com/OpenIPC/defib/issues/121" target="_blank" ` +
       `rel="noopener">Tracking issue</a>.`;
-    sourceTabs.classList.add('hidden');
     autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
     setFirmwareSource('local');
     hint.textContent = '';
     // Start stays blocked by needsFrameBlast(), and the local file is kept so
@@ -788,20 +820,21 @@ function onChipChanged() {
   unsupported.style.display = 'none';
 
   if (chip && hasFirmware(chip)) {
-    sourceTabs.classList.remove('hidden');
+    autoDiv.classList.remove('hidden');
+    divider.classList.remove('hidden');
     btn.disabled = false;
     btn.textContent = `Download U-Boot for ${chip}`;
     status.textContent = downloadedFirmware ? `✓ ${(downloadedFirmware.length / 1024).toFixed(0)} KB` : '';
     setFirmwareSource(fileInput.files.length ? 'local' : 'openipc');
-    hint.textContent = 'Choose an OpenIPC build or a local U-Boot image.';
+    hint.textContent = 'Download a build, or pick your own file. The last one chosen is used.';
   } else if (chip) {
-    sourceTabs.classList.add('hidden');
     autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
     setFirmwareSource('local');
     hint.textContent = 'No OpenIPC build available — select a local U-Boot image.';
   } else {
-    sourceTabs.classList.add('hidden');
     autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
     setFirmwareSource('local');
     hint.textContent = '';
   }
@@ -811,28 +844,11 @@ function onChipChanged() {
 function setFirmwareSource(source) {
   firmwareSource = source;
   const openipc = source === 'openipc';
-  const openipcTab = document.getElementById('fw-tab-openipc');
-  const localTab = document.getElementById('fw-tab-local');
-  openipcTab.classList.toggle('active', openipc);
-  localTab.classList.toggle('active', !openipc);
-  openipcTab.setAttribute('aria-selected', String(openipc));
-  localTab.setAttribute('aria-selected', String(!openipc));
-  document.getElementById('fw-auto').classList.toggle('hidden', !openipc);
-  document.getElementById('fw-manual').classList.toggle('hidden', openipc);
+  document.getElementById('fw-selected-openipc').classList.toggle('hidden', !openipc);
+  document.getElementById('fw-selected-local').classList.toggle('hidden', openipc);
+  document.getElementById('fw-auto').classList.toggle('selected', openipc);
+  document.getElementById('fw-manual').classList.toggle('selected', !openipc);
   updateStartButton();
-}
-
-function initFirmwareTabs() {
-  const tabs = document.getElementById('fw-source');
-  tabs.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    const next = firmwareSource === 'openipc' ? 'local' : 'openipc';
-    const tab = document.getElementById(next === 'openipc' ? 'fw-tab-openipc' : 'fw-tab-local');
-    if (tab.disabled) return;
-    setFirmwareSource(next);
-    tab.focus();
-  });
 }
 
 function initChipSelector() {
@@ -853,7 +869,6 @@ function initChipSelector() {
     `(${usable} of ${unique.length} supported in browser)`;
   sel.onchange = onChipChanged;
   initCustomChipSelector(sel);
-  initFirmwareTabs();
   // Warm the release index so availability reflects what OpenIPC actually
   // publishes today rather than the hardcoded fallback list. Refresh only if
   // nothing has been loaded yet — onChipChanged() clears stale firmware, and
@@ -979,6 +994,9 @@ function setRecoveryHint(text, tone = 'info') {
   const el = document.getElementById('recovery-hint');
   el.textContent = text;
   el.className = 'recovery-hint' + (tone === 'info' ? '' : ' ' + tone);
+  el.classList.remove('hint-in');
+  void el.offsetWidth;
+  el.classList.add('hint-in');
 }
 
 function observeTerminal(text) {
@@ -991,7 +1009,7 @@ function observeTerminal(text) {
     setRecoveryHint('BootROM is responding — the upload can continue.', 'info');
   } else if (/ddr[^\r\n]{0,24}(train|init|ok)/.test(line)) {
     setRecoveryHint('DDR initialization detected — keep the device powered.', 'info');
-  } else if (/crc|verify fail|bad magic|nack|timeout/.test(line)) {
+  } else if (/crc|verify fail|bad magic|nack|timeout|refused|rejected|fail/.test(line)) {
     setRecoveryHint('Transfer error detected — check the log and retry.', 'error');
   }
 }
@@ -1033,14 +1051,29 @@ function log(msg, cls = '') {
   panel.innerHTML += `<span class="dim">${time}</span> <span class="${cls}">${msg}</span>\n`;
   panel.scrollTop = panel.scrollHeight;
   logBuffer.push(`${time} ${msg}`);
+  if (cls === 'error' && document.getElementById('progress-card').classList.contains('active')) {
+    setRecoveryHint(msg, 'error');
+  }
 }
 
-function fail(msg) { log(msg, 'error'); return false; }
+function fail(msg) {
+  log(msg, 'error');
+  document.querySelectorAll('.stage.active').forEach(el => {
+    el.classList.remove('active');
+    el.classList.add('error');
+  });
+  setRecoveryHint(msg, 'error');
+  return false;
+}
 
 function showResult(success, msg) {
   const el = document.getElementById('status-msg');
   el.className = 'status-msg ' + (success ? 'success' : 'failure');
   el.textContent = msg;
+  el.classList.remove('status-in');
+  void el.offsetWidth;
+  el.classList.add('status-in');
+  setRecoveryHint(msg, success ? 'success' : 'error');
 }
 
 async function resetUI() {
