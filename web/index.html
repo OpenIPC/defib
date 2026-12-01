@@ -8,7 +8,7 @@
 :root {
   color-scheme: dark;
   --bg: #14161c; --surface: #1c1f27; --surface2: #232734;
-  --accent: #5c70e8; --accent-hover: #7183ec; --green: #75b798;
+  --accent: #5c70e8; --accent-hover: #7183ec; --button: #4f63e0; --button-hover: #4053c7; --green: #75b798;
   --red: #ea868f; --yellow: #e0b44c; --text: #e6e8ee; --dim: rgba(222,226,230,.72);
   --line: #2c313d; --radius: .5rem;
 }
@@ -17,8 +17,7 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .container { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
 h1 { display: flex; align-items: baseline; justify-content: center; gap: .25rem; margin-bottom: 1.5rem; font-size: 1rem; font-weight: 400; }
 h1 img { width: 7.25rem; height: 2rem; align-self: center; }
-h1 span { color: var(--text); font-family: Montserrat, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .8125rem; font-weight: 400; }
-.subtitle { text-align: center; color: var(--dim); margin-bottom: 1.5rem; font-size: .875rem; }
+h1 span { color: var(--text); font-size: .8125rem; font-weight: 400; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1.6rem 1.75rem 1.5rem; margin-bottom: 1rem; }
 .card h2 { font-size: 1.0625rem; font-weight: 600; margin-bottom: 1.1rem; color: var(--text); }
 label { display: block; font-size: .6875rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--dim); margin-bottom: .35rem; margin-top: 1rem; }
@@ -33,13 +32,12 @@ select option { background: var(--surface); }
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
   border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
 }
-.btn-primary { background: var(--accent); color: #fff; }
-.btn-primary:hover { background: var(--accent-hover); }
-.btn-primary:disabled { opacity: .65; cursor: default; }
+.btn-primary { background: var(--button); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--button-hover); }
 .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--line); }
-.btn-secondary:hover { border-color: var(--accent); }
+.btn-secondary:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: .65; cursor: default; }
 .btn-row { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
-.btn-row .btn { flex: 1 1 auto; }
 .checkbox-row { display: flex; align-items: flex-start; gap: .5rem; margin-top: 1rem; }
 .checkbox-row input { accent-color: var(--accent); width: 1rem; height: 1rem; margin-top: .1rem; }
 .checkbox-row label { margin: 0; color: var(--dim); font-size: .875rem; font-weight: 400; letter-spacing: 0; text-transform: none; cursor: pointer; }
@@ -61,12 +59,16 @@ select option { background: var(--surface); }
 .log-panel .info { color: var(--green); }
 .log-panel .warn { color: var(--yellow); }
 .log-panel .error { color: var(--red); }
-.log-panel .dim { color: var(--dim); }
+.log-panel .dim { color: #8e929e; }
+.console-section { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.console-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.console-controls input { flex: 1 1 12rem; min-width: 0; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: .8125rem ui-monospace, SFMono-Regular, Consolas, monospace; }
 .status-msg { padding: .6rem .75rem; border-radius: var(--radius); margin-top: 1rem; font-size: .875rem; }
 .status-msg.success { background: #193127; color: var(--green); }
 .status-msg.failure { background: #2c0b0e; color: var(--red); }
 .notice-warn { margin-top: .75rem; padding: .65rem .75rem; border-radius: var(--radius);
   background: #2b220b; border: 1px solid #6b5312; color: var(--yellow); font-size: .8125rem; line-height: 1.5; }
+.notice-warn a { color: inherit; text-decoration: underline; }
 .notice-warn pre { margin: .5rem 0; padding: .5rem; border-radius: .35rem; background: var(--bg); overflow-x: auto; }
 .notice-warn code { background: var(--bg); padding: .1rem .25rem; border-radius: .2rem; }
 .unsupported { background: #2c0b0e; color: var(--red); border: 1px solid #842029; padding: .75rem; border-radius: var(--radius); text-align: center; margin-bottom: 1rem; font-size: .875rem; }
@@ -93,7 +95,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
 
     <label>U-Boot image</label>
     <div id="fw-auto" class="btn-row" style="display:none;margin-top:0">
-      <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()" style="flex:1">
+      <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()">
         Download from OpenIPC
       </button>
       <span id="fw-status" style="color:var(--green);align-self:center;font-size:0.85em"></span>
@@ -128,7 +130,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
       <div class="stage" data-stage="spl">SPL</div>
       <div class="stage" data-stage="uboot">U-Boot</div>
     </div>
-    <div class="progress-label" id="progress-label">0%</div>
+    <div class="progress-label" id="progress-label" role="status" aria-live="polite">0%</div>
     <div class="progress-bar-wrap" aria-hidden="true">
       <div class="progress-bar" id="progress-bar"></div>
     </div>
@@ -137,14 +139,12 @@ footer a { color: var(--accent-hover); text-decoration: none; }
 
     <!-- Serial Console (shown after recovery) -->
     <div id="console-section" class="hidden">
-      <div style="margin-top:12px;border-top:1px solid var(--surface2);padding-top:12px">
-        <h2 style="color:var(--accent)">Serial Console</h2>
+      <div class="console-section">
+        <h2>Serial console</h2>
         <div class="log-panel" id="console-output" style="height:200px;margin-bottom:8px"></div>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="console-input"
+        <div class="console-controls">
+          <input type="text" id="console-input" aria-label="Console command"
             placeholder="Type command and press Enter..."
-            style="flex:1;padding:10px 12px;background:var(--surface2);border:1px solid var(--dim);
-                   border-radius:var(--radius);color:var(--text);font-family:'Cascadia Code','Fira Code',monospace;font-size:0.9em;outline:none"
             onkeydown="if(event.key==='Enter')sendConsoleCmd()">
           <button class="btn btn-primary" onclick="sendConsoleCmd()" style="padding:10px 16px">Send</button>
           <button class="btn btn-secondary" onclick="sendCtrlC()" style="padding:10px 12px" title="Send Ctrl-C (0x03) to device">Ctrl-C</button>
