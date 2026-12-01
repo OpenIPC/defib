@@ -27,7 +27,8 @@ BANNER = (
 
 class FakeXmConsole(Transport):
     def __init__(self, state: str, *, password: str = PASSWORD,
-                 bootm_ok: bool = True) -> None:
+                 bootm_ok: bool = True, repeat_c: bool = True) -> None:
+        self.repeat_c = repeat_c
         self.state = state          # boot / password / stock / openipc / ymodem
         self.password = password
         self.bootm_ok = bootm_ok
@@ -43,7 +44,8 @@ class FakeXmConsole(Transport):
             self.rx += BANNER
 
     async def read(self, size: int, timeout: float | None = None) -> bytes:
-        if not self.rx and self.state == "ymodem" and not self.header_seen:
+        if (not self.rx and self.state == "ymodem" and not self.header_seen
+                and self.repeat_c):
             # loady asks again for CRC mode until the sender answers
             self.rx += bytes((CRC_REQUEST,))
         if not self.rx:
@@ -197,3 +199,11 @@ async def test_a_refused_image_is_reported() -> None:
 def test_registered_as_a_handler() -> None:
     bootstrap = create_uboot_bootstrap("xiongmai", load_address=0x82000000)
     assert isinstance(bootstrap, XiongmaiUBootBootstrap)
+
+
+async def test_loady_sending_its_only_c_with_the_banner() -> None:
+    """The 'C' that comes in the same burst as the banner must not be lost."""
+    console = FakeXmConsole("stock", repeat_c=False)
+    result = await _bootstrap().bootstrap(console, IMAGE, filename="ram.img")
+    assert result.recovery.success, result.recovery.error
+    assert bytes(console.received[: len(IMAGE)]) == IMAGE

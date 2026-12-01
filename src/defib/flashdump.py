@@ -871,7 +871,17 @@ async def dump_flash(
 # one (10 Mbit half duplex, retransmits) on top of a floor for small flashes.
 TFTPPUT_MIN_TIMEOUT = 60.0
 TFTPPUT_BYTES_PER_SECOND = 200 * 1024
-UPLOAD_NAME = "defib-flash-dump.bin"
+
+
+def _upload_name() -> str:
+    """A fresh, unguessable upload name per dump.
+
+    The server takes this one name only, so another host on the network
+    cannot get its own data in first under a name it could predict.
+    """
+    import secrets
+
+    return f"defib-dump-{secrets.token_hex(8)}.bin"
 
 
 # What U-Boot prints when a tftpput cannot succeed; seeing one ends the wait
@@ -883,7 +893,7 @@ _TFTPPUT_FAILURES = (
 
 
 async def _tftpput(
-    transport: Transport, proto: object, command: str, timeout: float,
+    transport: Transport, proto: object, name: str, command: str, timeout: float,
 ) -> tuple[bytes | None, str]:
     """Run ``tftpput`` and wait for its upload to arrive in full.
 
@@ -903,7 +913,7 @@ async def _tftpput(
         pass
     await transport.write((command + "\r").encode("ascii"))
 
-    upload = asyncio.ensure_future(proto.wait_for_upload(UPLOAD_NAME, timeout=timeout))
+    upload = asyncio.ensure_future(proto.wait_for_upload(name, timeout=timeout))
     console = bytearray()
     try:
         while not upload.done():
@@ -1029,17 +1039,18 @@ async def dump_flash_tftp(
             reported = step
             on_progress(received, flash_size)
 
+    name = _upload_name()
     server, proto = await start_tftp_server(
         bind_addr=bind_addr, port=tftp_port,
-        uploads={UPLOAD_NAME: flash_size}, on_upload_progress=upload_progress,
+        uploads={name: flash_size}, on_upload_progress=upload_progress,
     )
     try:
         if on_log:
             on_log(f"tftpput to {server_ip}:{tftp_port}...")
         timeout = TFTPPUT_MIN_TIMEOUT + flash_size / TFTPPUT_BYTES_PER_SECOND
         data, console = await _tftpput(
-            transport, proto,
-            f"tftpput 0x{ram_addr:x} 0x{flash_size:x} {UPLOAD_NAME}", timeout,
+            transport, proto, name,
+            f"tftpput 0x{ram_addr:x} 0x{flash_size:x} {name}", timeout,
         )
     finally:
         server.close()

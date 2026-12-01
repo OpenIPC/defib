@@ -220,6 +220,31 @@ class XiongmaiUBootBootstrap:
         reply = await self._read_until(transport, (self.STOCK_PROMPT,), timeout)
         return reply.decode("ascii", errors="replace")
 
+    _LOADY_BANNER = b"Ready for binary"
+
+    async def _skip_loady_banner(self, transport: Transport) -> None:
+        """Consume loady's echo and banner, up to the banner's line end.
+
+        Read a byte at a time and stop right there: loady's first 'C'
+        follows at once, and it may send no other before the sender's
+        start timeout, so nothing after the banner may be dropped (a flush
+        could). Uppercase text in the banner is not taken for that 'C'.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.timing.prompt_timeout
+        seen = bytearray()
+        while loop.time() < deadline:
+            try:
+                b = await transport.read(1, timeout=self.timing.read_timeout)
+            except TransportTimeout:
+                continue
+            if not b:
+                continue
+            seen += b
+            if b == b"\n" and self._LOADY_BANNER in seen:
+                return
+        self._log("loady banner not seen; starting YMODEM anyway")
+
     async def _chainload(self, transport: Transport, image: bytes, filename: str) -> RecoveryResult:
         start = time.monotonic()
         address = f"0x{self.load_address:08x}"
@@ -227,10 +252,7 @@ class XiongmaiUBootBootstrap:
         await self._drain(transport)
         await transport.write(f"loady {address}\r".encode("ascii"))
         await transport.flush_output()
-        # The banner ("## Ready for binary (ymodem) download ...") must not
-        # be read as YMODEM's 'C'.
-        await asyncio.sleep(self.timing.password_settle)
-        await transport.flush_input()
+        await self._skip_loady_banner(transport)
 
         sender = YModemSender(
             transport,

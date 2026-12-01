@@ -15,6 +15,7 @@ from defib.network.tftp_server import (
     OPCODE_ERROR,
     OPCODE_OACK,
     OPCODE_WRQ,
+    MAX_TRANSFERS,
     TFTPServerProtocol,
 )
 from tests.test_network import MockDatagramTransport
@@ -136,3 +137,69 @@ async def test_wait_for_upload_returns_the_data_or_none() -> None:
     protocol.datagram_received(_wrq(), ADDR)
     protocol.datagram_received(_data(1, b"payload"), ADDR)
     assert await protocol.wait_for_upload(NAME, timeout=0.05) == b"payload"
+
+
+def test_a_late_duplicate_wrq_keeps_the_upload_under_way() -> None:
+    protocol, transport = _server()
+    protocol.datagram_received(_wrq(), ADDR)
+    protocol.datagram_received(_data(1, b"a" * 512), ADDR)
+    sent = len(transport.sent)
+    protocol.datagram_received(_wrq(), ADDR)  # delayed copy of the first WRQ
+    assert len(transport.sent) == sent       # not answered: data has moved on
+    protocol.datagram_received(_data(2, b"b"), ADDR)
+    assert protocol.received[NAME] == b"a" * 512 + b"b"
+
+
+def test_a_resent_wrq_before_any_data_is_answered_again() -> None:
+    protocol, transport = _server()
+    protocol.datagram_received(_wrq(), ADDR)
+    protocol.datagram_received(_wrq(), ADDR)
+    assert [p for p, _ in transport.sent] == [_ack_pkt(0), _ack_pkt(0)]
+
+
+def _ack_pkt(block: int) -> bytes:
+    return struct.pack("!HH", OPCODE_ACK, block)
+
+
+def test_nothing_is_taken_after_the_last_block() -> None:
+    protocol, transport = _server()
+    protocol.datagram_received(_wrq(), ADDR)
+    protocol.datagram_received(_data(1, b"end"), ADDR)
+    protocol.datagram_received(_data(2, b"more"), ADDR)
+    assert protocol.received[NAME] == b"end"
+    assert _last(transport) == (OPCODE_ACK, b"\x00\x01")
+
+
+def test_a_second_host_cannot_join_an_upload_under_way() -> None:
+    protocol, transport = _server()
+    protocol.datagram_received(_wrq(), ADDR)
+    protocol.datagram_received(_wrq(), ("10.0.0.9", 5000))
+    opcode, body = _last(transport)
+    assert (opcode, struct.unpack("!H", body[:2])[0]) == (OPCODE_ERROR, ERR_FILE_EXISTS)
+
+
+def test_uploads_only_from_the_named_host() -> None:
+    protocol = TFTPServerProtocol(uploads={NAME: 4096}, upload_from="10.0.0.2")
+    transport = MockDatagramTransport()
+    protocol.connection_made(transport)  # type: ignore[arg-type]
+    protocol.datagram_received(_wrq(), ("10.0.0.66", 4000))
+    assert _last(transport)[0] == OPCODE_ERROR
+    protocol.datagram_received(_wrq(), ADDR)
+    protocol.datagram_received(_data(1, b"ok"), ADDR)
+    assert protocol.received[NAME] == b"ok"
+
+
+async def test_an_idle_upload_gives_its_slot_back() -> None:
+    import asyncio
+
+    stalled = TFTPServerProtocol(uploads={f"s{i}": 10 for i in range(MAX_TRANSFERS)} | {NAME: 4096},
+                                 upload_idle_timeout=0.05)
+    t2 = MockDatagramTransport()
+    stalled.connection_made(t2)  # type: ignore[arg-type]
+    for i in range(MAX_TRANSFERS):
+        stalled.datagram_received(_wrq(f"s{i}"), ("10.0.0.66", 6000 + i))
+    stalled.datagram_received(_wrq(), ADDR)
+    assert len(t2.sent) == MAX_TRANSFERS     # every slot taken: no answer
+    await asyncio.sleep(0.15)
+    stalled.datagram_received(_wrq(), ADDR)
+    assert _last(t2) == (OPCODE_ACK, b"\x00\x00")

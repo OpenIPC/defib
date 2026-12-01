@@ -901,8 +901,12 @@ async def _dump_flash_async(
         )
     if (device_ip or tftp_port != 69) and not tftp:
         fail("--device-ip and --tftp-port go with --tftp")
+    if poe_port_override and not chainload:
+        fail("--poe-port goes with --chainload (with --power-cycle)")
 
     if chip and not xm_chip and _recovery_mode_or_exit(chip, output) == "usb":
+        if tftp:
+            fail(f"{chip} is dumped over USB; --tftp needs a U-Boot console")
         if _is_grainmedia(chip):
             from defib.grainmedia.cli import dump_flash as grainmedia_dump
 
