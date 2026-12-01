@@ -29,27 +29,52 @@ select, input[type="file"] {
 select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 .2rem rgba(92,112,232,.35); }
 select option { background: var(--surface); }
 .chip-picker { position: relative; }
-.chip-trigger { width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.chip-trigger::after { content: '▾'; float: right; }
+.chip-trigger { width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease; }
+.chip-trigger:hover, .chip-trigger[aria-expanded="true"] { background: #202535; border-color: var(--accent-hover); }
+.chip-trigger::after { content: '▾'; float: right; transition: transform .16s ease; }
+.chip-trigger[aria-expanded="true"]::after { transform: rotate(180deg); }
 .chip-trigger:focus-visible, .chip-list:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
-.chip-list { position: absolute; z-index: 10; top: calc(100% + .25rem); width: 100%; max-height: 15rem; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); scrollbar-width: thin; scrollbar-color: #68718b var(--bg); }
+.chip-list { position: absolute; z-index: 10; top: calc(100% + .25rem); width: 100%; max-height: 15rem; overflow-y: auto; background: #292e3c; border: 1px solid #59637e; border-radius: var(--radius); box-shadow: 0 .75rem 1.75rem rgba(0,0,0,.5); scrollbar-width: thin; scrollbar-color: #8792af #202535; opacity: 1; transform: translateY(0); visibility: visible; transition: opacity .16s ease, transform .16s ease, visibility 0s; }
+.chip-list[hidden] { display: block; opacity: 0; transform: translateY(-.4rem); visibility: hidden; pointer-events: none; transition: opacity .16s ease, transform .16s ease, visibility 0s .16s; }
 .chip-list::-webkit-scrollbar { width: .65rem; }
 .chip-list::-webkit-scrollbar-track { background: var(--bg); }
-.chip-list::-webkit-scrollbar-thumb { background: #68718b; border: 2px solid var(--bg); border-radius: .5rem; }
-.chip-option { padding: .5rem .75rem; cursor: pointer; }
-.chip-option:hover, .chip-option.active { background: var(--surface2); }
-.chip-option[aria-selected="true"] { color: #aab8ff; }
-input[type="file"]::file-selector-button { margin-right: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; }
-input[type="file"]::file-selector-button:hover { border-color: var(--accent); }
+.chip-list::-webkit-scrollbar-thumb { background: #8792af; border: 2px solid var(--bg); border-radius: .5rem; }
+.chip-option { padding: .5rem .75rem; cursor: pointer; transition: background-color .12s ease, color .12s ease; }
+.chip-option:hover, .chip-option.active { background: #343b4e; color: #fff; }
+.chip-option[aria-selected="true"] { color: #aab8ff; font-weight: 600; }
+input[type="file"]::file-selector-button { margin-right: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
+input[type="file"]::file-selector-button:hover { border-color: var(--accent); background: #2b3040; }
+.source-tabs { display: inline-flex; gap: .2rem; padding: .2rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: .75rem; }
+.source-tab { padding: .4rem .7rem; border: 0; border-radius: .35rem; background: transparent; color: var(--dim); font: inherit; font-size: .8125rem; cursor: pointer; transition: background-color .16s ease, color .16s ease; }
+.source-tab:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
+.source-tab.active { background: var(--surface2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.source-panel-inner { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.source-panel-inner .btn { flex: 0 0 auto; }
+.fw-progress { flex: 1 1 12rem; min-width: 10rem; }
+.fw-progress .progress-label { margin-top: 0; color: var(--dim); font-size: .75rem; }
+.fw-progress .progress-bar-wrap { margin: .35rem 0 0; }
+.fw-progress .progress-bar.indeterminate { width: 35% !important; animation: fw-indeterminate 1.1s ease-in-out infinite; }
+#fw-status { color: var(--green); font-size: .8em; white-space: nowrap; }
+.recovery-hint { margin-bottom: .75rem; padding: .6rem .75rem; background: var(--surface2); border: 1px solid #3c4560; border-left: 3px solid var(--accent-hover); border-radius: var(--radius); font-size: .8125rem; line-height: 1.5; }
+.recovery-hint.warn { border-left-color: var(--yellow); }
+.recovery-hint.error { border-left-color: var(--red); }
+.recovery-hint.success { border-left-color: var(--green); }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
   border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .16s ease;
 }
 .btn-primary { background: var(--button); color: #fff; }
-.btn-primary:hover:not(:disabled) { background: var(--button-hover); }
+.btn-primary:hover:not(:disabled) { background: var(--button-hover); transform: translateY(-1px); box-shadow: 0 .35rem .8rem rgba(0,0,0,.35); }
 .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--line); }
-.btn-secondary:hover:not(:disabled) { border-color: var(--accent); }
+.btn-secondary:hover:not(:disabled) { background: #2b3040; border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 .35rem .8rem rgba(0,0,0,.35); }
+.btn:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
 .btn:disabled { opacity: .65; cursor: default; }
+@keyframes fw-indeterminate { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn, .chip-trigger, .chip-trigger::after, .chip-list, .chip-option, .progress-bar, .fw-progress .progress-bar { transition: none; animation: none; }
+  .btn:hover:not(:disabled), .btn:active:not(:disabled) { transform: none; box-shadow: none; }
+}
 .btn-row { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
 .checkbox-row { display: flex; align-items: flex-start; gap: .5rem; margin-top: 1rem; }
 .checkbox-row input { accent-color: var(--accent); width: 1rem; height: 1rem; margin-top: .1rem; }
@@ -106,21 +131,31 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     <div class="chip-picker">
       <select id="chip-select" hidden tabindex="-1" aria-hidden="true"><option value="">Loading...</option></select>
       <button type="button" class="chip-trigger" id="chip-trigger" role="combobox" aria-labelledby="chip-label chip-trigger" aria-expanded="false" aria-controls="chip-list" aria-haspopup="listbox">Loading...</button>
-      <div class="chip-list" id="chip-list" role="listbox" aria-labelledby="chip-label" hidden></div>
+      <div class="chip-list" id="chip-list" role="listbox" aria-labelledby="chip-label" aria-hidden="true" hidden></div>
     </div>
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
 
     <label>U-Boot image</label>
-    <div id="fw-auto" class="btn-row" style="display:none;margin-top:0">
-      <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()">
-        Download from OpenIPC
-      </button>
-      <span id="fw-status" style="color:var(--green);align-self:center;font-size:0.85em"></span>
+    <div id="fw-source" class="source-tabs hidden" role="tablist" aria-label="U-Boot image source">
+      <button type="button" class="source-tab" id="fw-tab-openipc" role="tab" aria-selected="false" aria-controls="fw-auto" onclick="setFirmwareSource('openipc')">OpenIPC build</button>
+      <button type="button" class="source-tab active" id="fw-tab-local" role="tab" aria-selected="true" aria-controls="fw-manual" onclick="setFirmwareSource('local')">Local file</button>
     </div>
-    <div id="fw-manual" style="margin-top:4px">
+    <div id="fw-auto" class="hidden" role="tabpanel" aria-labelledby="fw-tab-openipc">
+      <div class="source-panel-inner">
+        <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()">Download from OpenIPC</button>
+        <div id="fw-progress" class="fw-progress hidden">
+          <div class="progress-label" id="fw-progress-label" role="status" aria-live="polite">0%</div>
+          <div class="progress-bar-wrap" aria-hidden="true">
+            <div class="progress-bar" id="fw-progress-bar"></div>
+          </div>
+        </div>
+        <span id="fw-status"></span>
+      </div>
+    </div>
+    <div id="fw-manual" role="tabpanel" aria-labelledby="fw-tab-local">
       <input type="file" id="file-input" accept=".bin,.img">
     </div>
-    <div style="font-size:0.8em;color:var(--dim);margin-top:2px" id="fw-hint"></div>
+    <div id="fw-hint" style="font-size:.8em;color:var(--dim);margin-top:.35rem"></div>
 
     <label>Serial Port</label>
     <div class="btn-row">
@@ -151,6 +186,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     <div class="progress-bar-wrap" aria-hidden="true">
       <div class="progress-bar" id="progress-bar"></div>
     </div>
+    <div id="recovery-hint" class="recovery-hint" role="status" aria-live="polite">Waiting for the device.</div>
     <div class="log-panel" id="log-panel"></div>
     <div id="status-msg"></div>
 
@@ -276,6 +312,7 @@ async function sendFrameWithRetry(data, retries, timeoutMs) {
       if (ack[0] === 0xaa) return true;
     } catch (e) { /* timeout, retry */ }
   }
+  setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
   return false;
 }
 
@@ -283,11 +320,23 @@ async function standardHandshake() {
   log('Waiting for bootrom... power-cycle the device now!', 'info');
   setStage('handshake');
   let counter = 0;
+  let lastActivity = Date.now();
+  let terminalText = '';
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     try {
       const b = await serialRead(1, 100);
+      lastActivity = Date.now();
+      if (b[0] >= 0x20 && b[0] < 0x7f) {
+        terminalText += String.fromCharCode(b[0]);
+        if (terminalText.length > 512) terminalText = terminalText.slice(-256);
+        observeTerminal(terminalText);
+      }
       if (b[0] === 0x00) continue;
-      if (b[0] === 0x20) counter++; else counter = 0;
+      if (b[0] === 0x20) {
+        counter++;
+        if (counter === 1) setRecoveryHint('BootROM sync bytes detected — completing handshake.', 'info');
+      } else counter = 0;
       if (counter >= 5) {
         serialFlush();
         await serialWrite(new Uint8Array([0xaa]));
@@ -358,8 +407,12 @@ async function sendFrmWaitAck(data, timeoutMs = 4000) {
       const r = await serialRead(1, timeoutMs);
       if (r[0] === 0xaa) return true;
       if (r[0] === 0x55) { await serialWrite(data); retries++; continue; } // NAK
-    } catch (e) { return false; }
+    } catch (e) {
+      setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
+      return false;
+    }
   }
+  setRecoveryHint('No ACK from the device — check the cable and retry recovery.', 'error');
   return false;
 }
 
@@ -389,10 +442,14 @@ async function v500Handshake() {
   log('Waiting for bootrom... power-cycle the device now!', 'info');
   setStage('handshake');
   const frame = appendCrc(new Uint8Array([0xbd,0x00,0xff,0x01,0,0,0,0,0,0,0,0]));
+  let lastActivity = Date.now();
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     await serialWrite(frame);
     try {
       const resp = await serialRead(14, 100);
+      lastActivity = Date.now();
+      observeTerminal(String.fromCharCode(...resp).replace(/[^\x20-\x7e\r\n]/g, ''));
       if (resp[0] === 0xbd && resp[1] === 0x00) {
         const chipId = (resp[8]<<24)|(resp[9]<<16)|(resp[10]<<8)|resp[11];
         log(`Detected SoC: 0x${chipId.toString(16)}`, 'info');
@@ -438,12 +495,16 @@ async function cv6xxHandshake() {
   const hsFrame = appendCrcLE(frame);
 
   const buf = [];
+  let lastActivity = Date.now();
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     await serialWrite(hsFrame);
     await sleep(10);
     const avail = serialReadAvailable();
     for (const b of avail) buf.push(b);
+    if (avail.length) lastActivity = Date.now();
     const str = String.fromCharCode(...buf);
+    if (avail.length) observeTerminal(str);
     if (str.includes('uart ddr') || str.includes('uart flash')) {
       log('BootROM handshake complete', 'info');
       await sleep(500);
@@ -488,6 +549,10 @@ async function cv6xxSendFirmware(firmware) {
 // ============================================================
 let selectedPort = null;
 let firmwareData = null;
+let downloadedFirmware = null;
+let downloadedChip = null;
+let localFirmware = null;
+let firmwareSource = 'local';
 
 // Fallback list of chips with pre-built u-boot on OpenIPC, used only when the
 // release metadata can't be fetched (offline, or api.github.com rate limit).
@@ -549,6 +614,62 @@ async function openIpcProxyUrl(targetUrl) {
   }
 }
 
+function resetFirmwareProgress() {
+  const progress = document.getElementById('fw-progress');
+  const bar = document.getElementById('fw-progress-bar');
+  progress.classList.add('hidden');
+  bar.classList.remove('indeterminate');
+  bar.style.width = '0%';
+  document.getElementById('fw-progress-label').textContent = '0%';
+}
+
+function resetFirmwareDownloadUI() {
+  document.getElementById('fw-download-btn').textContent = 'Download from OpenIPC';
+  document.getElementById('fw-download-btn').disabled = false;
+  document.getElementById('fw-status').textContent = '';
+  resetFirmwareProgress();
+}
+
+function setFirmwareDownloadProgress(received, total, sourceName) {
+  document.getElementById('fw-progress').classList.remove('hidden');
+  const label = document.getElementById('fw-progress-label');
+  const bar = document.getElementById('fw-progress-bar');
+  const size = `${(received / 1024).toFixed(0)} KB`;
+  if (total > 0) {
+    const pct = Math.min(100, Math.round(received / total * 100));
+    bar.classList.remove('indeterminate');
+    bar.style.width = pct + '%';
+    label.textContent = `${sourceName} ${pct}% · ${size}`;
+  } else {
+    bar.classList.add('indeterminate');
+    label.textContent = `${sourceName} · ${size}`;
+  }
+}
+
+async function readResponseWithProgress(resp, onProgress) {
+  if (!resp.body) {
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    onProgress(bytes.length, bytes.length);
+    return bytes;
+  }
+  const total = Number(resp.headers.get('content-length')) || 0;
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress(received, total);
+  }
+  const bytes = new Uint8Array(received);
+  let pos = 0;
+  for (const chunk of chunks) { bytes.set(chunk, pos); pos += chunk.length; }
+  if (total === 0) onProgress(received, received);
+  return bytes;
+}
+
 async function downloadFirmware() {
   const chip = document.getElementById('chip-select').value;
   if (!chip || !hasFirmware(chip)) return;
@@ -557,6 +678,10 @@ async function downloadFirmware() {
   btn.disabled = true;
   btn.textContent = 'Downloading...';
   status.textContent = '';
+  downloadedFirmware = null;
+  downloadedChip = null;
+  updateStartButton();
+  resetFirmwareProgress();
 
   const name = fwNameForChip(chip);
   let meta = null;
@@ -577,13 +702,18 @@ async function downloadFirmware() {
   for (const src of fwSourceUrls(url, await openIpcProxyUrl(url))) {
     try {
       btn.textContent = `Downloading via ${src.name}...`;
+      setFirmwareDownloadProgress(0, 0, src.name);
       const resp = await fetch(src.url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const bytes = await readResponseWithProgress(resp, (received, total) =>
+        setFirmwareDownloadProgress(received, total, src.name));
       const actualSha = await sha256Hex(bytes);
       const check = verifyFirmwareBytes(bytes, meta, actualSha);
       if (!check.ok) throw new Error(check.reason);
 
+      setFirmwareDownloadProgress(bytes.length, bytes.length, src.name);
+      downloadedFirmware = bytes;
+      downloadedChip = chip;
       firmwareData = bytes;
       status.textContent = `✓ ${(bytes.length / 1024).toFixed(0)} KB`;
       btn.textContent = 'Re-download';
@@ -603,6 +733,8 @@ async function downloadFirmware() {
   status.textContent = '';
   btn.textContent = 'Download failed — retry?';
   btn.disabled = false;
+  resetFirmwareProgress();
+  updateStartButton();
   log('U-Boot download failed — every source was rejected:', 'error');
   for (const f of failures) log(`  ${f}`, 'dim');
   log('GitHub no longer sends CORS headers for release assets, so the browser', 'info');
@@ -613,11 +745,22 @@ async function downloadFirmware() {
 
 function onChipChanged() {
   const chip = document.getElementById('chip-select').value;
+  const sourceTabs = document.getElementById('fw-source');
   const autoDiv = document.getElementById('fw-auto');
   const hint = document.getElementById('fw-hint');
   const btn = document.getElementById('fw-download-btn');
   const status = document.getElementById('fw-status');
   const unsupported = document.getElementById('chip-unsupported');
+  const fileInput = document.getElementById('file-input');
+
+  // A downloaded image belongs to one chip; a file picked from disk stays
+  // available while its input keeps the selection.
+  if (downloadedChip && downloadedChip !== chip) {
+    downloadedFirmware = null;
+    downloadedChip = null;
+    resetFirmwareDownloadUI();
+  }
+  if (!fileInput.files.length) localFirmware = null;
 
   // Frame-blast parts can't be driven from the browser at all — say so up
   // front instead of letting the user download an image and then watch the
@@ -633,37 +776,63 @@ function onChipChanged() {
       `Start it before you power-cycle the camera. ` +
       `<a href="https://github.com/OpenIPC/defib/issues/121" target="_blank" ` +
       `rel="noopener">Tracking issue</a>.`;
-    autoDiv.style.display = 'none';
+    sourceTabs.classList.add('hidden');
+    autoDiv.classList.add('hidden');
+    setFirmwareSource('local');
     hint.textContent = '';
-    // Deliberately leave firmwareData alone. Start is already blocked by
-    // needsFrameBlast() below, and clearing it here would strand a locally
-    // selected file: the file input keeps its selection, so the normal path
-    // won't reload it (it only clears when no file is selected) and the
-    // change handler won't re-fire — leaving Start disabled on the way back
-    // to a supported chip.
+    // Start stays blocked by needsFrameBlast(), and the local file is kept so
+    // that switching back to a supported chip does not strand the selection.
     updateStartButton();
     return;
   }
   unsupported.style.display = 'none';
 
   if (chip && hasFirmware(chip)) {
-    autoDiv.style.display = '';
-    btn.textContent = `Download U-Boot for ${chip}`;
+    sourceTabs.classList.remove('hidden');
     btn.disabled = false;
-    status.textContent = '';
-    hint.textContent = 'Or select a local U-Boot image below to use your own build.';
+    btn.textContent = `Download U-Boot for ${chip}`;
+    status.textContent = downloadedFirmware ? `✓ ${(downloadedFirmware.length / 1024).toFixed(0)} KB` : '';
+    setFirmwareSource(fileInput.files.length ? 'local' : 'openipc');
+    hint.textContent = 'Choose an OpenIPC build or a local U-Boot image.';
   } else if (chip) {
-    autoDiv.style.display = 'none';
+    sourceTabs.classList.add('hidden');
+    autoDiv.classList.add('hidden');
+    setFirmwareSource('local');
     hint.textContent = 'No OpenIPC build available — select a local U-Boot image.';
   } else {
-    autoDiv.style.display = 'none';
+    sourceTabs.classList.add('hidden');
+    autoDiv.classList.add('hidden');
+    setFirmwareSource('local');
     hint.textContent = '';
   }
-  // Reset firmware if chip changed (unless user picked local file)
-  if (!document.getElementById('file-input').files.length) {
-    firmwareData = null;
-  }
   updateStartButton();
+}
+
+function setFirmwareSource(source) {
+  firmwareSource = source;
+  const openipc = source === 'openipc';
+  const openipcTab = document.getElementById('fw-tab-openipc');
+  const localTab = document.getElementById('fw-tab-local');
+  openipcTab.classList.toggle('active', openipc);
+  localTab.classList.toggle('active', !openipc);
+  openipcTab.setAttribute('aria-selected', String(openipc));
+  localTab.setAttribute('aria-selected', String(!openipc));
+  document.getElementById('fw-auto').classList.toggle('hidden', !openipc);
+  document.getElementById('fw-manual').classList.toggle('hidden', openipc);
+  updateStartButton();
+}
+
+function initFirmwareTabs() {
+  const tabs = document.getElementById('fw-source');
+  tabs.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = firmwareSource === 'openipc' ? 'local' : 'openipc';
+    const tab = document.getElementById(next === 'openipc' ? 'fw-tab-openipc' : 'fw-tab-local');
+    if (tab.disabled) return;
+    setFirmwareSource(next);
+    tab.focus();
+  });
 }
 
 function initChipSelector() {
@@ -684,9 +853,10 @@ function initChipSelector() {
     `(${usable} of ${unique.length} supported in browser)`;
   sel.onchange = onChipChanged;
   initCustomChipSelector(sel);
+  initFirmwareTabs();
   // Warm the release index so availability reflects what OpenIPC actually
   // publishes today rather than the hardcoded fallback list. Refresh only if
-  // nothing has been loaded yet — onChipChanged() clears firmwareData, and
+  // nothing has been loaded yet — onChipChanged() clears stale firmware, and
   // this must not discard an image the user already downloaded or picked.
   loadFirmwareIndex().then(() => { if (!firmwareData) onChipChanged(); }, () => {});
 }
@@ -719,11 +889,13 @@ function initCustomChipSelector(select) {
   }
   function open() {
     list.hidden = false;
+    list.setAttribute('aria-hidden', 'false');
     trigger.setAttribute('aria-expanded', 'true');
     highlight(select.selectedIndex);
   }
   function close() {
     list.hidden = true;
+    list.setAttribute('aria-hidden', 'true');
     trigger.setAttribute('aria-expanded', 'false');
     trigger.removeAttribute('aria-activedescendant');
   }
@@ -779,15 +951,55 @@ async function selectPort() {
 
 document.getElementById('file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
-  if (!file) { firmwareData = null; updateStartButton(); return; }
-  firmwareData = new Uint8Array(await file.arrayBuffer());
-  updateStartButton();
+  if (!file) { localFirmware = null; updateStartButton(); return; }
+  localFirmware = new Uint8Array(await file.arrayBuffer());
+  setFirmwareSource('local');
 });
 
 function updateStartButton() {
   const chip = document.getElementById('chip-select').value;
+  firmwareData = firmwareSource === 'openipc' ? downloadedFirmware : localFirmware;
   document.getElementById('start-btn').disabled =
     !(chip && firmwareData && selectedPort) || needsFrameBlast(chip);
+}
+
+let recoveryHintKey = '';
+
+const STAGE_HINTS = {
+  handshake: 'Power-cycle the camera now — waiting for BootROM.',
+  ddr: 'Initializing DDR — do not disconnect.',
+  spl: 'Sending the first-stage loader — do not disconnect.',
+  uboot: 'Sending U-Boot — do not disconnect.'
+};
+
+function setRecoveryHint(text, tone = 'info') {
+  const key = tone + ':' + text;
+  if (key === recoveryHintKey) return;
+  recoveryHintKey = key;
+  const el = document.getElementById('recovery-hint');
+  el.textContent = text;
+  el.className = 'recovery-hint' + (tone === 'info' ? '' : ' ' + tone);
+}
+
+function observeTerminal(text) {
+  const line = text.toLowerCase();
+  if (/autoboot|hit any key|press any key/.test(line)) {
+    setRecoveryHint('Autoboot countdown detected — Ctrl-C will stop it.', 'warn');
+  } else if (/(^|[\r\n])\s*(?:[a-z0-9._-]+[ >]?)?(?:#|=>)\s*$/.test(line) || /hisilicon[^\r\n]*#/.test(line)) {
+    setRecoveryHint('U-Boot prompt is ready — you can use the console below.', 'success');
+  } else if (/uart ddr|uart flash|bootrom/.test(line)) {
+    setRecoveryHint('BootROM is responding — the upload can continue.', 'info');
+  } else if (/ddr[^\r\n]{0,24}(train|init|ok)/.test(line)) {
+    setRecoveryHint('DDR initialization detected — keep the device powered.', 'info');
+  } else if (/crc|verify fail|bad magic|nack|timeout/.test(line)) {
+    setRecoveryHint('Transfer error detected — check the log and retry.', 'error');
+  }
+}
+
+function warnIfHandshakeSilent(lastActivity) {
+  if (Date.now() - lastActivity > 4000) {
+    setRecoveryHint('Still no response — check TX/RX and power-cycle the camera.', 'warn');
+  }
 }
 
 function setStage(name) {
@@ -797,6 +1009,7 @@ function setStage(name) {
     if (el.dataset.stage === key && !el.classList.contains('done'))
       el.classList.add('active');
   });
+  if (STAGE_HINTS[key]) setRecoveryHint(STAGE_HINTS[key]);
 }
 
 function completeStage(name) {
@@ -840,6 +1053,8 @@ async function resetUI() {
   document.querySelectorAll('.stage').forEach(el => { el.classList.remove('active','done','error'); });
   document.getElementById('progress-bar').style.width = '0%';
   document.getElementById('progress-label').textContent = '0%';
+  recoveryHintKey = '';
+  setRecoveryHint('Waiting for the device.', 'info');
   document.getElementById('log-panel').innerHTML = '';
   document.getElementById('status-msg').className = '';
   document.getElementById('status-msg').textContent = '';
@@ -855,6 +1070,7 @@ async function startRecovery() {
   document.getElementById('setup-card').style.display = 'none';
   document.getElementById('progress-card').classList.add('active');
   readBuffer.length = 0;
+  setRecoveryHint('Power-cycle the camera now to enter bootrom.', 'info');
 
   const startTime = Date.now();
   let success = false;
@@ -889,6 +1105,7 @@ async function startRecovery() {
           const rd = await serialRead(256, 200);
           for (const b of rd) breakBuf.push(b);
           const text = String.fromCharCode(...breakBuf);
+          observeTerminal(text);
           if (text.toLowerCase().includes('autoboot')) {
             log('Autoboot detected, sending Ctrl-C...', 'info');
             for (let i = 0; i < 20; i++) { await serialWrite(new Uint8Array([0x03])); await sleep(100); }
@@ -896,13 +1113,17 @@ async function startRecovery() {
             break;
           }
           if ((text.includes('hisilicon') && text.includes('# ')) || text.includes('=> ')) {
+            setRecoveryHint('U-Boot prompt detected — the console will open.', 'success');
             promptFound = true;
             break;
           }
         } catch (e) { /* timeout */ }
       }
       if (promptFound) log('U-Boot console ready', 'info');
-      else log('U-Boot prompt not detected within 15s', 'warn');
+      else {
+        log('U-Boot prompt not detected within 15s', 'warn');
+        setRecoveryHint('U-Boot prompt was not detected — use the console below if it started.', 'warn');
+      }
     }
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -933,6 +1154,7 @@ function enterConsoleMode() {
   document.getElementById('console-section').classList.remove('hidden');
   document.getElementById('console-input').focus();
   consoleLog('--- Serial Console (type commands below) ---');
+  setRecoveryHint('Serial console is open — type commands below.', 'info');
   consoleReadLoop();
 }
 
@@ -955,6 +1177,7 @@ async function consoleReadLoop() {
       if (avail.length > 0) {
         const text = new TextDecoder().decode(avail);
         consoleLog(text);
+        observeTerminal(text);
         consoleRecent += text;
         if (consoleRecent.length > 2048) consoleRecent = consoleRecent.slice(-1024);
         // Auto-detect autoboot and send Ctrl-C
