@@ -50,8 +50,9 @@ select option { background: var(--surface); }
 .stage.active { background: rgba(92,112,232,.16); border-color: var(--accent); color: var(--text); }
 .stage.done { background: rgba(117,183,152,.14); border-color: #2f6f52; color: var(--green); }
 .stage.error { background: rgba(132,32,41,.2); border-color: #842029; color: var(--red); }
-.progress-bar-wrap { background: var(--bg); border-radius: .25rem; height: .5rem; overflow: hidden; margin: 1rem 0; }
-.progress-bar { height: 100%; background: var(--accent); border-radius: .25rem; transition: width .15s; width: 0%; font-size: 0; }
+.progress-label { margin-top: 1rem; font-size: .8125rem; color: var(--text); }
+.progress-bar-wrap { background: var(--bg); border-radius: .25rem; height: .5rem; overflow: hidden; margin: .5rem 0 1rem; }
+.progress-bar { height: 100%; background: var(--accent); border-radius: .25rem; transition: width .15s; width: 0%; }
 .log-panel {
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
   padding: .75rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem;
@@ -110,7 +111,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
 
     <div class="checkbox-row">
       <input type="checkbox" id="break-check">
-      <label for="break-check" style="margin:0">Open U-Boot console after upload</label>
+      <label for="break-check" style="margin:0">Send Ctrl-C after upload to interrupt autoboot</label>
     </div>
 
     <div class="btn-row">
@@ -127,8 +128,9 @@ footer a { color: var(--accent-hover); text-decoration: none; }
       <div class="stage" data-stage="spl">SPL</div>
       <div class="stage" data-stage="uboot">U-Boot</div>
     </div>
-    <div class="progress-bar-wrap">
-      <div class="progress-bar" id="progress-bar">0%</div>
+    <div class="progress-label" id="progress-label">0%</div>
+    <div class="progress-bar-wrap" aria-hidden="true">
+      <div class="progress-bar" id="progress-bar"></div>
     </div>
     <div class="log-panel" id="log-panel"></div>
     <div id="status-msg"></div>
@@ -713,7 +715,7 @@ function setProgress(sent, total, label) {
   const pct = Math.min(100, Math.round(sent / total * 100));
   const bar = document.getElementById('progress-bar');
   bar.style.width = pct + '%';
-  bar.textContent = label ? `${label} ${pct}%` : pct + '%';
+  document.getElementById('progress-label').textContent = label ? `${label} ${pct}%` : pct + '%';
 }
 
 const logBuffer = [];
@@ -743,7 +745,7 @@ async function resetUI() {
   document.getElementById('progress-card').classList.remove('active');
   document.querySelectorAll('.stage').forEach(el => { el.classList.remove('active','done','error'); });
   document.getElementById('progress-bar').style.width = '0%';
-  document.getElementById('progress-bar').textContent = '0%';
+  document.getElementById('progress-label').textContent = '0%';
   document.getElementById('log-panel').innerHTML = '';
   document.getElementById('status-msg').className = '';
   document.getElementById('status-msg').textContent = '';
@@ -1010,7 +1012,7 @@ async function startFlashDump() {
     log(`Flash dump failed: ${e.message}`, 'error');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Dump Flash';
+    btn.textContent = 'Dump flash';
   }
 }
 
