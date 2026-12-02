@@ -1150,23 +1150,43 @@ function log(msg, cls = '') {
   }
 }
 
-function fail(msg) {
+const FAIL_HINTS = {
+  handshake: 'Handshake failed. Check the wiring and power, then retry recovery.',
+  ddr: 'Firmware transfer failed during DDR setup. Check the wiring and power, then retry recovery.',
+  spl: 'First-stage loader upload failed. Check the wiring and power, then retry recovery.',
+  gsl: 'GSL upload failed. Check the wiring and power, then retry recovery.',
+  uboot: 'U-Boot upload failed. Check the wiring and power, then retry recovery.',
+  unknown: 'This chip is not supported by the selected image. Pick another source.',
+};
+
+function failHintFor(msg) {
+  if (/handshake/i.test(msg)) return FAIL_HINTS.handshake;
+  if (/unknown chip/i.test(msg)) return FAIL_HINTS.unknown;
+  if (/ddr/i.test(msg)) return FAIL_HINTS.ddr;
+  if (/spl/i.test(msg)) return FAIL_HINTS.spl;
+  if (/gsl/i.test(msg)) return FAIL_HINTS.gsl;
+  if (/u-?boot/i.test(msg)) return FAIL_HINTS.uboot;
+  if (/chunk/i.test(msg)) return 'Firmware upload was interrupted. Check the cable connection and retry recovery.';
+  return 'Recovery failed. Check the log for details.';
+}
+
+function fail(msg, hint) {
   log(msg, 'error');
   document.querySelectorAll('.stage.active').forEach(el => {
     el.classList.remove('active');
     el.classList.add('error');
   });
   setConnectPhase('error');
-  setRecoveryHint(msg, 'error');
+  setRecoveryHint(hint || failHintFor(msg), 'error');
   return false;
 }
 
-function showResult(success, msg) {
+function showResult(success, msg, hint) {
   const el = document.getElementById('status-msg');
   if (!success) {
     el.className = '';
     el.textContent = '';
-    fail(msg);
+    fail(msg, hint);
     return;
   }
   el.className = 'status-msg success';
@@ -1284,7 +1304,9 @@ async function startRecovery() {
     const message = portOpened
       ? 'Recovery failed: ' + e.message
       : 'Could not open the serial port. ' + e.message + '. Close other apps using it and select the port again.';
-    showResult(false, message);
+    showResult(false, message, portOpened
+      ? 'Recovery failed. Check the log for details.'
+      : 'Could not open the serial port. Check the connection and try again.');
   }
   await closePort();
 }
