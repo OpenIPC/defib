@@ -1,13 +1,20 @@
 """Async TFTP server for network-based firmware recovery.
 
 Implements RFC 1350 (TFTP) with RFC 2348 (blocksize option) using
-asyncio.DatagramProtocol. Serves a single file for device download.
+asyncio.DatagramProtocol. Serves files for device download and, when the
+caller names them, takes uploads.
 
 Typical U-Boot TFTP flow:
 1. Device sends RRQ (read request) for a filename
 2. Server responds with DATA blocks (512 bytes default, or negotiated)
 3. Device ACKs each block
 4. Transfer ends when a DATA block < blocksize is sent
+
+An upload (U-Boot ``tftpput``) runs the other way: the device sends a WRQ,
+the server answers OACK or ACK 0, then ACKs each DATA block it receives.
+Only filenames given in ``uploads`` are accepted, each up to its size cap,
+and the data is kept in memory (``TFTPServerProtocol.received``) for the
+caller to check and write; nothing is written to disk here.
 """
 
 from __future__ import annotations
@@ -65,6 +72,11 @@ MAX_RETRIES = 10
 # Transfers served at once. A recovery runs one or two; RRQs are not
 # authenticated, so past this a request (possibly forged) is not answered
 MAX_TRANSFERS = 8
+# An upload that sends nothing for this long is dropped, so a WRQ that never
+# goes on (lost, or sent to hold a slot) does not keep its slot. U-Boot
+# resends an unACKed block after 5 s at most, so a live one is never idle
+# this long.
+UPLOAD_IDLE_TIMEOUT = 15.0
 
 
 @dataclass
@@ -78,6 +90,20 @@ class TFTPTransfer:
     complete: bool = False
     retries: int = 0
     last_packet: bytes = b""
+    timer: asyncio.TimerHandle | None = None
+
+
+@dataclass
+class TFTPUpload:
+    """State for an active upload (WRQ)."""
+    addr: tuple[str, int]
+    filename: str
+    limit: int
+    blocksize: int = DEFAULT_BLOCKSIZE
+    block_num: int = 0          # last DATA block received and ACKed
+    data: bytearray = field(default_factory=bytearray)
+    last_ack: bytes = b""
+    complete: bool = False
     timer: asyncio.TimerHandle | None = None
 
 
@@ -110,7 +136,18 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         done_file: str | None = None,
         retransmit_timeout: float = RETRANSMIT_TIMEOUT,
         max_retries: int = MAX_RETRIES,
+        uploads: dict[str, int] | None = None,
+        on_upload_progress: Callable[[str, int], None] | None = None,
+        upload_from: str | None = None,
+        upload_idle_timeout: float = UPLOAD_IDLE_TIMEOUT,
     ) -> None:
+        self._uploads_allowed = dict(uploads or {})
+        self._upload_from = upload_from
+        self._upload_idle_timeout = upload_idle_timeout
+        self._on_upload_progress = on_upload_progress
+        self._uploads: dict[tuple[str, int], TFTPUpload] = {}
+        self.received: dict[str, bytes] = {}
+        self._received_event = asyncio.Event()
         self._retransmit_timeout = retransmit_timeout
         self._max_retries = max_retries
         self._files = files or {}
@@ -136,6 +173,10 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         for transfer in self._transfers.values():
             self._cancel_timer(transfer)
         self._transfers.clear()
+        for upload in self._uploads.values():
+            if upload.timer is not None:
+                upload.timer.cancel()
+        self._uploads.clear()
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         if len(data) < 2:
@@ -145,6 +186,10 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
 
         if opcode == OPCODE_RRQ:
             self._handle_rrq(data, addr)
+        elif opcode == OPCODE_WRQ:
+            self._handle_wrq(data, addr)
+        elif opcode == OPCODE_DATA:
+            self._handle_data(data, addr)
         elif opcode == OPCODE_ACK:
             self._handle_ack(data, addr)
         elif opcode == OPCODE_ERROR:
@@ -223,6 +268,176 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
             # Send first data block
             self._send_data_block(transfer)
 
+    def _handle_wrq(self, data: bytes, addr: tuple[str, int]) -> None:
+        """Handle Write Request: accept it only for a filename we expect."""
+        self.stats.requests += 1
+        parts = data[2:].split(b"\x00")
+        try:
+            filename = parts[0].decode("ascii")
+        except UnicodeDecodeError:
+            self._send_error(addr, ERR_NOT_DEFINED, "Malformed WRQ")
+            return
+
+        import posixpath
+        name = posixpath.basename(filename)
+        limit = self._uploads_allowed.get(name)
+        logger.info("TFTP WRQ from %s:%d for '%s'", addr[0], addr[1], filename)
+        if self._upload_from is not None and addr[0] != self._upload_from:
+            self._send_error(addr, ERR_ACCESS_VIOLATION, "Not accepting uploads from here")
+            return
+        if limit is None:
+            self._send_error(addr, ERR_ACCESS_VIOLATION, f"Not accepting {filename}")
+            return
+        current = self._uploads.get(addr)
+        if current is not None and current.filename == name:
+            # A resent or late WRQ of the upload under way: answer as before
+            # (only while nothing has arrived), and keep what it has sent.
+            if current.block_num == 0:
+                self._send(addr, current.last_ack)
+            return
+        if name in self.received or any(
+            u.filename == name and u.addr != addr for u in self._uploads.values()
+        ):
+            self._send_error(addr, ERR_FILE_EXISTS, f"Already receiving {name}")
+            return
+        if addr not in self._uploads and len(self._uploads) >= MAX_TRANSFERS:
+            return
+
+        options: dict[str, str] = {}
+        for i in range(2, len(parts) - 1, 2):
+            options[parts[i].decode("ascii", errors="replace").lower()] = (
+                parts[i + 1].decode("ascii", errors="replace")
+            )
+
+        upload = TFTPUpload(addr=addr, filename=name, limit=limit)
+        oack = b""
+        if "tsize" in options:
+            try:
+                tsize = int(options["tsize"])
+            except ValueError:
+                tsize = -1
+            if tsize > limit:
+                self._send_error(
+                    addr, ERR_DISK_FULL, f"{name}: {tsize} bytes, limit {limit}",
+                )
+                return
+            if tsize >= 0:
+                oack += b"tsize\x00" + str(tsize).encode() + b"\x00"
+        if "blksize" in options:
+            try:
+                upload.blocksize = max(8, min(int(options["blksize"]), self._max_blocksize))
+                oack += b"blksize\x00" + str(upload.blocksize).encode() + b"\x00"
+            except ValueError:
+                pass
+        if current is not None:
+            self._drop_upload(current)
+        self._uploads[addr] = upload
+        # Block 0 is acknowledged by the OACK, or by a plain ACK 0 when no
+        # option was taken.
+        if oack:
+            upload.last_ack = struct.pack("!H", OPCODE_OACK) + oack
+        else:
+            upload.last_ack = struct.pack("!HH", OPCODE_ACK, 0)
+        self._send(addr, upload.last_ack)
+        self._arm_upload_timer(upload)
+
+    def _arm_upload_timer(self, upload: TFTPUpload) -> None:
+        if upload.timer is not None:
+            upload.timer.cancel()
+            upload.timer = None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # driven by hand, with no event loop: nothing to time
+        upload.timer = loop.call_later(
+            self._upload_idle_timeout, self._upload_idle, upload,
+        )
+
+    def _upload_idle(self, upload: TFTPUpload) -> None:
+        upload.timer = None
+        if self._uploads.get(upload.addr) is not upload:
+            return
+        if not upload.complete:
+            logger.warning(
+                "TFTP upload of %s from %s:%d idle for %.0f s, dropped",
+                upload.filename, upload.addr[0], upload.addr[1],
+                self._upload_idle_timeout,
+            )
+        del self._uploads[upload.addr]
+
+    def _drop_upload(self, upload: TFTPUpload) -> None:
+        if upload.timer is not None:
+            upload.timer.cancel()
+            upload.timer = None
+        if self._uploads.get(upload.addr) is upload:
+            del self._uploads[upload.addr]
+
+    def _handle_data(self, data: bytes, addr: tuple[str, int]) -> None:
+        """Handle a DATA block of an upload."""
+        upload = self._uploads.get(addr)
+        if upload is None or len(data) < 4:
+            if upload is None:
+                self._send_error(addr, ERR_UNKNOWN_TID, "No upload in progress")
+            return
+        block_num = struct.unpack("!H", data[2:4])[0]
+        payload = data[4:]
+        expected = (upload.block_num + 1) & 0xFFFF
+        if upload.complete or block_num != expected:
+            # A resend of a block already taken: its ACK was lost, send it
+            # again. Anything else is ignored; the client times out and
+            # resends what we still need.
+            if block_num == upload.block_num & 0xFFFF:
+                self._send(addr, upload.last_ack)
+            return
+        if len(payload) > upload.blocksize:
+            self._fail_upload(upload, ERR_ILLEGAL_OP, "Block larger than blksize")
+            return
+        if len(upload.data) + len(payload) > upload.limit:
+            self._fail_upload(
+                upload, ERR_DISK_FULL, f"{upload.filename}: over {upload.limit} bytes",
+            )
+            return
+        upload.data += payload
+        upload.block_num += 1
+        upload.last_ack = struct.pack("!HH", OPCODE_ACK, block_num)
+        self._send(addr, upload.last_ack)
+        self._arm_upload_timer(upload)
+        if self._on_upload_progress:
+            self._on_upload_progress(upload.filename, len(upload.data))
+        if len(payload) < upload.blocksize:
+            # The last block. The upload stays registered, until it goes
+            # idle, so that a resend of it (our ACK lost) is ACKed again;
+            # nothing more is taken into it.
+            upload.complete = True
+            self.received[upload.filename] = bytes(upload.data)
+            self.stats.transfers_complete += 1
+            self.stats.files_complete.append(upload.filename)
+            logger.info(
+                "Upload of %s from %s:%d complete (%d bytes)",
+                upload.filename, addr[0], addr[1], len(upload.data),
+            )
+            self._received_event.set()
+
+    def _fail_upload(self, upload: TFTPUpload, code: int, msg: str) -> None:
+        self._drop_upload(upload)
+        logger.warning("TFTP upload of %s refused: %s", upload.filename, msg)
+        self._send_error(upload.addr, code, msg)
+
+    async def wait_for_upload(self, filename: str, timeout: float = 300.0) -> bytes | None:
+        """Wait until ``filename`` has been uploaded in full; None on timeout."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while filename not in self.received:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return None
+            self._received_event.clear()
+            try:
+                await asyncio.wait_for(self._received_event.wait(), remaining)
+            except asyncio.TimeoutError:
+                return None
+        return self.received[filename]
+
     def _handle_ack(self, data: bytes, addr: tuple[str, int]) -> None:
         """Handle ACK for a data block."""
         if len(data) < 4:
@@ -299,6 +514,9 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         transfer = self._transfers.pop(addr, None)
         if transfer is not None:
             self._cancel_timer(transfer)
+        upload = self._uploads.get(addr)
+        if upload is not None:
+            self._drop_upload(upload)
 
     def _send_data_block(self, transfer: TFTPTransfer) -> None:
         """Send the next data block for a transfer."""
@@ -464,6 +682,9 @@ async def start_tftp_server(
     files: dict[str, bytes] | None = None,
     done_count: int = 1,
     done_file: str | None = None,
+    uploads: dict[str, int] | None = None,
+    on_upload_progress: Callable[[str, int], None] | None = None,
+    upload_from: str | None = None,
 ) -> tuple[asyncio.DatagramTransport, TFTPServerProtocol]:
     """Start an async TFTP server.
 
@@ -476,6 +697,9 @@ async def start_tftp_server(
         files: Dict mapping filenames to data for multi-file mode.
         done_count: Number of completed transfers before done_event fires.
         done_file: Fire done_event when this file has been sent instead.
+        uploads: Filenames accepted by WRQ, each with its size cap in bytes.
+        on_upload_progress: Callback(filename, bytes_received) per block.
+        upload_from: Take uploads from this IP address only.
 
     Returns:
         Tuple of (transport, protocol) for the running server.
@@ -484,6 +708,8 @@ async def start_tftp_server(
     protocol = TFTPServerProtocol(
         file_data, filename, on_progress,
         files=files, done_count=done_count, done_file=done_file,
+        uploads=uploads, on_upload_progress=on_upload_progress,
+        upload_from=upload_from,
     )
 
     try:
@@ -500,5 +726,7 @@ async def start_tftp_server(
                      bind_addr, port, len(files), total)
     else:
         logger.info("TFTP server listening on %s:%d (serving %d bytes)", bind_addr, port, total)
-    assert isinstance(transport, asyncio.DatagramTransport)
+    # No isinstance check: before Python 3.12 the selector loop's UDP
+    # transport did not derive from asyncio.DatagramTransport (it does now),
+    # though it has every method a datagram endpoint needs.
     return transport, protocol

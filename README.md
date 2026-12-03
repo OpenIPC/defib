@@ -81,6 +81,32 @@ the vendor's U-Boot has every 32-bit word reversed, and `restore` refuses it.
 Linux needs root or a udev rule for `1233:5677`; Windows needs the WinUSB
 driver on that device.
 
+## Xiongmai XM530V200
+
+Backs the flash up from the camera's own password-gated U-Boot (it prints
+`CPU: XM550V200WX2`) without writing to it. defib gets past the password,
+loads OpenIPC's RAM build of U-Boot with `loady`, starts it with `bootm`,
+then reads the flash there and `tftpput`s it to a TFTP server defib runs
+itself. The file is kept only if its CRC32 matches the one the board
+computed. 8 MiB takes about 30 s, against an hour of `md.b` over the UART.
+
+```bash
+defib dump-flash -p /dev/ttyUSB0 -c xm530v200 \
+    --chainload u-boot-xm530v200-ram.img \
+    --tftp 192.168.1.2 --device-ip 192.168.1.20 --tftp-port 6969 -o backup.bin
+```
+
+`--tftp` is this host's address as the camera sees it. `--device-ip` is a
+free address on the same network for the camera, used for this session
+only. With `--tftp-port` above 1023 no root is needed. The camera must be
+on Ethernet. Start it powered off (or at its `U-Boot>` prompt) and power it
+on when asked. `--chainload` takes the uImage that OpenIPC/u-boot's
+`build.sh xm530v200-ram` writes. That build never clears the flash's write
+protection on probe, and has no saved environment or autoboot.
+
+`--tftp` also works on its own, from any running OpenIPC U-Boot that has
+`tftpput` (port 69 unless that U-Boot has `CONFIG_TFTP_PORT`).
+
 ## Novatek
 
 NT98560/561/562/566, NT98321/323 and NT98532/533 get OpenIPC U-Boot started

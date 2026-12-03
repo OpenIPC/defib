@@ -277,3 +277,21 @@ class TestAgentNotRespondingDiagnostic:
         assert "nor" in msg
         # And a concrete next-command nudge
         assert "defib agent upload -c hi3516av300:" in msg
+
+
+def test_dump_flash_refuses_tftp_for_a_usb_chip() -> None:
+    result = runner.invoke(app, ["dump-flash", "-c", "rv1106", "--tftp", "10.0.0.1"])
+    assert result.exit_code == 1
+    assert "--tftp needs a U-Boot console" in result.output
+
+
+def test_dump_flash_refuses_poe_port_without_chainload() -> None:
+    result = runner.invoke(app, ["dump-flash", "--poe-port", "ether4", "--power-cycle"])
+    assert result.exit_code == 1
+    assert "--poe-port goes with --chainload" in result.output
+
+
+def test_dump_flash_refuses_chainload_for_a_non_xm_chip() -> None:
+    result = runner.invoke(app, ["dump-flash", "-c", "hi3516ev300", "--chainload", "x.img"])
+    assert result.exit_code == 1
+    assert "Xiongmai" in result.output
