@@ -3,94 +3,174 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>defib — Camera Recovery Tool</title>
+<title>defib, camera recovery tool</title>
 <style>
 :root {
-  --bg: #1a1b26; --surface: #24283b; --surface2: #2f3449;
-  --accent: #7aa2f7; --accent2: #bb9af7; --green: #9ece6a;
-  --red: #f7768e; --yellow: #e0af68; --text: #c0caf5; --dim: #565f89;
-  --radius: 8px;
+  color-scheme: dark;
+  --bg: #14161c; --surface: #1c1f27; --surface2: #232734;
+  --accent: #5c70e8; --accent-hover: #7183ec; --button: #4f63e0; --button-hover: #4053c7; --green: #75b798;
+  --red: #ea868f; --yellow: #e0b44c; --text: #e6e8ee; --dim: rgba(222,226,230,.72);
+  --line: #2c313d; --radius: .5rem;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-.container { max-width: 700px; margin: 0 auto; padding: 24px 16px; }
-h1 { text-align: center; font-size: 2em; margin-bottom: 4px; }
-h1 span { color: var(--accent); }
-.subtitle { text-align: center; color: var(--dim); margin-bottom: 32px; font-size: 0.95em; }
-.card { background: var(--surface); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
-.card h2 { font-size: 1.1em; margin-bottom: 12px; color: var(--accent2); }
-label { display: block; font-size: 0.85em; color: var(--dim); margin-bottom: 4px; margin-top: 12px; }
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+.container { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
+h1 { display: flex; align-items: baseline; justify-content: center; gap: .25rem; margin-bottom: 1.5rem; font-size: 1rem; font-weight: 400; }
+h1 img { width: 7.25rem; height: 2rem; align-self: center; }
+h1 span { color: var(--text); font-size: .8125rem; font-weight: 400; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1.6rem 1.75rem 1.5rem; margin-bottom: 1rem; animation: card-in .26s ease both; }
+.card h2 { font-size: 1.0625rem; font-weight: 600; margin-bottom: 1.1rem; color: var(--text); }
+label { display: block; font-size: .75rem; font-weight: 600; color: var(--dim); margin-bottom: .35rem; margin-top: 1rem; }
 label:first-child { margin-top: 0; }
 select, input[type="file"] {
-  width: 100%; padding: 10px 12px; background: var(--surface2); border: 1px solid var(--dim);
-  border-radius: var(--radius); color: var(--text); font-size: 0.95em; outline: none;
+  width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--radius); color: var(--text); font: inherit; outline: none;
 }
-select:focus, input:focus { border-color: var(--accent); }
-select option { background: var(--surface2); }
+select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 .2rem rgba(92,112,232,.35); }
+select option { background: var(--surface); }
+.chip-picker { position: relative; }
+.chip-trigger { width: 100%; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease; }
+.chip-trigger:hover, .chip-trigger[aria-expanded="true"] { background: #202535; border-color: var(--accent-hover); }
+.chip-trigger::after { content: '▾'; float: right; transition: transform .16s ease; }
+.chip-trigger[aria-expanded="true"]::after { transform: rotate(180deg); }
+.chip-trigger:focus-visible, .chip-list:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
+.chip-list { position: absolute; z-index: 10; top: calc(100% + .25rem); width: 100%; max-height: 15rem; overflow-y: auto; background: #292e3c; border: 1px solid #59637e; border-radius: var(--radius); box-shadow: 0 .75rem 1.75rem rgba(0,0,0,.5); scrollbar-width: thin; scrollbar-color: #8792af #202535; opacity: 1; transform: translateY(0); visibility: visible; transition: opacity .16s ease, transform .16s ease, visibility 0s; }
+.chip-list[hidden] { display: block; opacity: 0; transform: translateY(-.4rem); visibility: hidden; pointer-events: none; transition: opacity .16s ease, transform .16s ease, visibility 0s .16s; }
+.chip-list::-webkit-scrollbar { width: .65rem; }
+.chip-list::-webkit-scrollbar-track { background: var(--bg); }
+.chip-list::-webkit-scrollbar-thumb { background: #8792af; border: 2px solid var(--bg); border-radius: .5rem; }
+.chip-option { padding: .5rem .75rem; cursor: pointer; transition: background-color .12s ease, color .12s ease; }
+.chip-option:hover, .chip-option.active { background: #343b4e; color: #fff; }
+.chip-option[aria-selected="true"] { color: #aab8ff; font-weight: 600; }
+input[type="file"]::file-selector-button { margin-right: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
+input[type="file"]::file-selector-button:hover { border-color: var(--accent); background: #2b3040; }
+.source-block { padding: .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color .2s ease, box-shadow .2s ease, background-color .2s ease; }
+.source-block:not(.hidden) { animation: panel-in .24s ease both; }
+.source-block.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(92,112,232,.25); }
+.source-heading { display: flex; align-items: center; gap: .5rem; margin-bottom: .45rem; color: var(--dim); font-size: .75rem; font-weight: 600; }
+.source-badge { padding: .1rem .35rem; border-radius: .25rem; background: rgba(92,112,232,.18); color: #aab8ff; font-size: .625rem; letter-spacing: .04em; }
+.source-divider { display: flex; align-items: center; gap: .6rem; margin: .65rem 0; color: var(--dim); font-size: .75rem; }
+.source-divider::before, .source-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.source-controls { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.source-controls .btn { flex: 0 0 auto; }
+.fw-progress { flex: 1 1 12rem; min-width: 10rem; }
+.fw-progress .progress-label { margin-top: 0; color: var(--dim); font-size: .75rem; }
+.fw-progress .progress-bar-wrap { margin: .35rem 0 0; }
+.fw-progress .progress-bar.indeterminate { width: 35% !important; animation: fw-indeterminate 1.1s ease-in-out infinite; }
+#fw-status { color: var(--green); font-size: .8em; white-space: nowrap; }
+.wiring-guide { padding: .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.wiring-guide svg { display: block; width: 100%; height: auto; }
+.wire-glow { fill: none; stroke-width: 7; opacity: .12; stroke-linecap: round; }
+.wire { fill: none; stroke-width: 2; stroke-linecap: round; }
+.wire.gnd, .wire-glow.gnd { stroke: var(--yellow); }
+.wire.tx, .wire-glow.tx { stroke: var(--accent-hover); stroke-dasharray: 7 9; animation: wire-forward 1.1s linear infinite; }
+.wire.rx, .wire-glow.rx { stroke: var(--green); stroke-dasharray: 7 9; animation: wire-backward 1.1s linear infinite; }
+.wiring-device { fill: #292e3c; stroke: #59637e; stroke-width: 1; }
+.wiring-device.camera { fill: #232734; }
+.wiring-label { fill: var(--text); font: 600 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-anchor: middle; }
+.wiring-pin { fill: var(--dim); font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.wire-label { fill: var(--dim); font: 600 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-anchor: middle; }
+.wiring-note { margin-top: .5rem; color: var(--dim); font-size: .75rem; line-height: 1.5; }
+.power-guide { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; padding: .5rem .75rem; background: var(--surface2); border: 1px solid #3c4560; border-radius: var(--radius); transition: background-color .15s ease, border-color .15s ease; }
+.power-step { display: flex; align-items: center; padding: .25rem .5rem; border: 1px solid transparent; border-radius: .35rem; color: var(--dim); font-size: .75rem; transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease; }
+.power-flow { position: relative; flex: 1 1 2rem; min-width: 1.5rem; height: 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.power-flow::after { content: ''; position: absolute; inset: 0; width: 35%; background: linear-gradient(90deg, transparent, var(--accent-hover), transparent); transform: translateX(-100%); }
+.power-guide[data-phase="connect"] .power-flow::after,
+.power-guide[data-phase="power"] .power-flow::after { animation: power-flow 1.2s ease-in-out infinite; }
+.power-guide[data-phase="connect"] [data-step="connect"],
+.power-guide[data-phase="power"] [data-step="connect"],
+.power-guide[data-phase="powered"] [data-step="connect"],
+.power-guide[data-phase="ready"] [data-step="connect"] { color: var(--green); border-color: #2f6f52; background: rgba(117,183,152,.12); }
+.power-guide[data-phase="power"] [data-step="power"] { color: var(--yellow); border-color: #6b5312; background: #2b220b; animation: power-pulse 1.2s ease-in-out infinite; }
+.power-guide[data-phase="powered"] [data-step="power"],
+.power-guide[data-phase="ready"] [data-step="power"] { color: var(--green); border-color: #2f6f52; background: rgba(117,183,152,.12); }
+.power-guide[data-phase="powered"] [data-step="powered"],
+.power-guide[data-phase="ready"] [data-step="powered"] { color: var(--green); border-color: #2f6f52; background: rgba(117,183,152,.12); }
+.power-guide[data-phase="error"] { background: #2c0b0e; border-color: #842029; }
+.power-guide[data-phase="error"] [data-step="power"] { color: var(--red); border-color: #842029; background: rgba(132,32,41,.2); }
+.recovery-hint { margin-bottom: .75rem; padding: .6rem .75rem; background: var(--surface2); border: 1px solid #3c4560; border-left: 3px solid var(--accent-hover); border-radius: var(--radius); font-size: .8125rem; line-height: 1.5; transition: background-color .2s ease, border-color .2s ease, color .2s ease; }
+.recovery-hint.hint-in { animation: hint-in .24s ease; }
+.recovery-hint.warn { background: #2b220b; border-color: #6b5312; border-left-color: var(--yellow); color: var(--yellow); }
+.recovery-hint.error { background: #2c0b0e; border-color: #842029; border-left-color: var(--red); color: var(--red); }
+.recovery-hint.success { background: #193127; border-color: #2f6f52; border-left-color: var(--green); color: var(--green); }
 .btn {
-  display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px;
-  border: none; border-radius: var(--radius); font-size: 1em; font-weight: 600;
-  cursor: pointer; transition: all 0.15s;
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: .55rem .75rem;
+  border: 0; border-radius: var(--radius); font: inherit; font-size: .9375rem; font-weight: 500; cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .16s ease;
 }
-.btn-primary { background: var(--accent); color: var(--bg); }
-.btn-primary:hover { filter: brightness(1.15); }
-.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
-.btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--dim); }
-.btn-secondary:hover { border-color: var(--accent); }
-.btn-row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
-.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.checkbox-row input { accent-color: var(--accent); width: 16px; height: 16px; }
+.btn-primary { background: var(--button); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--button-hover); transform: translateY(-1px); box-shadow: 0 .35rem .8rem rgba(0,0,0,.35); }
+.btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--line); }
+.btn-secondary:hover:not(:disabled) { background: #2b3040; border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 .35rem .8rem rgba(0,0,0,.35); }
+.btn:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
+.btn:disabled { opacity: .65; cursor: default; }
+@keyframes card-in { from { opacity: 0; transform: translateY(.5rem); } to { opacity: 1; transform: none; } }
+@keyframes panel-in { from { opacity: 0; transform: translateY(.35rem); } to { opacity: 1; transform: none; } }
+@keyframes hint-in { from { opacity: .35; transform: translateY(-.25rem); } to { opacity: 1; transform: none; } }
+@keyframes stage-in { from { transform: scale(.94); } to { transform: none; } }
+@keyframes bar-sheen { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
+@keyframes fw-indeterminate { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@keyframes wire-forward { to { stroke-dashoffset: -32; } }
+@keyframes wire-backward { to { stroke-dashoffset: 32; } }
+@keyframes power-flow { to { transform: translateX(285%); } }
+@keyframes power-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(224,180,76,.35); } 50% { box-shadow: 0 0 0 .35rem rgba(224,180,76,0); } }
+@media (prefers-reduced-motion: reduce) {
+  .card, .source-block, .wiring-guide, .wiring-guide .wire, .wiring-guide .wire-glow,
+  .power-guide, .power-guide .power-step,
+  .power-guide .power-flow::after, .power-guide[data-phase="power"] [data-step="power"],
+  .recovery-hint.hint-in, .console-section, .status-msg.status-in,
+  .stage.active, .stage.done, .stage.error,
+  .progress-bar::after, .btn, .chip-trigger, .chip-trigger::after, .chip-list,
+  .chip-option, .progress-bar, .fw-progress .progress-bar {
+    transition: none; animation: none;
+  }
+  .btn:hover:not(:disabled), .btn:active:not(:disabled) { transform: none; box-shadow: none; }
+}
+.btn-row { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
+.checkbox-row { display: flex; align-items: flex-start; gap: .5rem; margin-top: 1rem; }
+.checkbox-row input { accent-color: var(--accent); width: 1rem; height: 1rem; margin-top: .1rem; }
+.checkbox-row label { margin: 0; color: var(--dim); font-size: .875rem; font-weight: 400; cursor: pointer; }
 .progress-section { display: none; }
 .progress-section.active { display: block; }
-.stage-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.stage {
-  padding: 6px 14px; border-radius: 20px; font-size: 0.85em; font-weight: 500;
-  background: var(--surface2); color: var(--dim); transition: all 0.2s;
-}
-.stage.active { background: var(--accent); color: var(--bg); }
-.stage.done { background: var(--green); color: var(--bg); }
-.stage.error { background: var(--red); color: var(--bg); }
-.progress-bar-wrap {
-  background: var(--surface2); border-radius: 6px; height: 24px; overflow: hidden; margin: 12px 0;
-}
-.progress-bar {
-  height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2));
-  border-radius: 6px; transition: width 0.15s; width: 0%; display: flex;
-  align-items: center; justify-content: flex-end; padding-right: 8px;
-  font-size: 0.75em; font-weight: 700; color: var(--bg); min-width: 40px;
-}
+.stage-row { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.stage { padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .35rem; font-size: .75rem; color: var(--dim); transition: background-color .2s ease, border-color .2s ease, color .2s ease, transform .2s ease; }
+.stage.active { background: rgba(92,112,232,.16); border-color: var(--accent); color: var(--text); animation: stage-in .22s ease both; }
+.stage.done { background: rgba(117,183,152,.14); border-color: #2f6f52; color: var(--green); animation: stage-in .22s ease both; }
+.stage.error { background: rgba(132,32,41,.2); border-color: #842029; color: var(--red); animation: stage-in .22s ease both; }
+.progress-label { margin-top: 1rem; font-size: .8125rem; color: var(--text); }
+.progress-bar-wrap { background: var(--bg); border-radius: .25rem; height: .5rem; overflow: hidden; margin: .5rem 0 1rem; }
+.progress-bar { position: relative; height: 100%; background: var(--accent); border-radius: .25rem; overflow: hidden; transition: width .25s ease, background-color .2s ease; width: 0%; }
+.progress-bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.22), transparent); animation: bar-sheen 1.6s linear infinite; }
 .log-panel {
-  background: var(--bg); border: 1px solid var(--surface2); border-radius: var(--radius);
-  padding: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 0.82em;
-  max-height: 250px; overflow-y: auto; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .75rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem;
+  max-height: 15rem; overflow-y: auto; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
 }
 .log-panel .info { color: var(--green); }
 .log-panel .warn { color: var(--yellow); }
 .log-panel .error { color: var(--red); }
-.log-panel .dim { color: var(--dim); }
-.status-msg { padding: 12px 16px; border-radius: var(--radius); margin-top: 12px; font-weight: 600; text-align: center; }
-.status-msg.success { background: rgba(158,206,106,0.15); color: var(--green); }
-.status-msg.failure { background: rgba(247,118,142,0.15); color: var(--red); }
-.notice-warn { margin-top: 10px; padding: 12px 14px; border-radius: var(--radius);
-  background: rgba(224,175,104,0.12); border: 1px solid rgba(224,175,104,0.35);
-  font-size: 0.88em; line-height: 1.5; }
-.notice-warn pre { margin: 8px 0; padding: 8px 10px; border-radius: 6px;
-  background: rgba(0,0,0,0.28); overflow-x: auto; font-size: 0.95em; }
-.notice-warn code { background: rgba(0,0,0,0.28); padding: 1px 4px; border-radius: 3px; }
-.unsupported {
-  background: var(--red); color: #fff; padding: 16px; border-radius: var(--radius);
-  text-align: center; margin-bottom: 16px;
-}
+.log-panel .dim { color: #8e929e; }
+.console-section { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; animation: panel-in .24s ease both; }
+.console-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.console-controls input { flex: 1 1 12rem; min-width: 0; padding: .55rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); font: .8125rem ui-monospace, SFMono-Regular, Consolas, monospace; }
+.status-msg { padding: .6rem .75rem; border-radius: var(--radius); margin-top: 1rem; font-size: .875rem; }
+.status-msg.status-in { animation: panel-in .2s ease; }
+.status-msg.success { background: #193127; color: var(--green); }
+.notice-warn { margin-top: .75rem; padding: .65rem .75rem; border-radius: var(--radius);
+  background: #2b220b; border: 1px solid #6b5312; color: var(--yellow); font-size: .8125rem; line-height: 1.5; }
+.notice-warn a { color: inherit; text-decoration: underline; }
+.notice-warn pre { margin: .5rem 0; padding: .5rem; border-radius: .35rem; background: var(--bg); overflow-x: auto; }
+.notice-warn code { background: var(--bg); padding: .1rem .25rem; border-radius: .2rem; }
+.unsupported { background: #2c0b0e; color: var(--red); border: 1px solid #842029; padding: .75rem; border-radius: var(--radius); text-align: center; margin-bottom: 1rem; font-size: .875rem; }
 .hidden { display: none !important; }
-.chip-count { color: var(--dim); font-size: 0.8em; }
-footer { text-align: center; color: var(--dim); font-size: 0.8em; margin-top: 32px; padding-bottom: 24px; }
-footer a { color: var(--accent); text-decoration: none; }
+.chip-count { color: var(--dim); font-size: .75rem; font-weight: 400; }
+footer { text-align: center; color: var(--dim); font-size: .75rem; margin-top: 1rem; padding-bottom: 1rem; }
+footer a { color: var(--accent-hover); text-decoration: none; }
 </style>
 </head>
 <body>
 <div class="container">
-  <h1>⚡ <span>defib</span></h1>
-  <p class="subtitle">Shocking dead devices back to life — WebSerial Edition</p>
+  <h1><img src="logo.svg" alt="OpenIPC" width="232" height="64"> <span>defib</span></h1>
 
   <div id="unsupported" class="unsupported hidden">
     Your browser does not support WebSerial API. Please use Chrome, Edge, or Opera.
@@ -98,64 +178,84 @@ footer a { color: var(--accent); text-decoration: none; }
 
   <!-- Setup Card -->
   <div id="setup-card" class="card">
-    <h2>Recovery Setup</h2>
-    <label>Chip Model <span class="chip-count" id="chip-count"></span></label>
-    <select id="chip-select"><option value="">Loading...</option></select>
+    <h2>Recovery setup</h2>
+    <label id="chip-label">Chip model <span class="chip-count" id="chip-count"></span></label>
+    <div class="chip-picker">
+      <select id="chip-select" hidden tabindex="-1" aria-hidden="true"><option value="">Loading...</option></select>
+      <button type="button" class="chip-trigger" id="chip-trigger" role="combobox" aria-labelledby="chip-label chip-trigger" aria-expanded="false" aria-controls="chip-list" aria-haspopup="listbox">Loading...</button>
+      <div class="chip-list" id="chip-list" role="listbox" aria-labelledby="chip-label" aria-hidden="true" hidden></div>
+    </div>
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
 
     <label>U-Boot image</label>
-    <div id="fw-auto" class="btn-row" style="display:none;margin-top:0">
-      <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()" style="flex:1">
-        Download from OpenIPC
-      </button>
-      <span id="fw-status" style="color:var(--green);align-self:center;font-size:0.85em"></span>
+    <div id="fw-auto" class="source-block hidden">
+      <div class="source-heading">OpenIPC build <span id="fw-selected-openipc" class="source-badge hidden">Selected</span></div>
+      <div class="source-controls">
+        <button class="btn btn-secondary" id="fw-download-btn" onclick="downloadFirmware()">Download from OpenIPC</button>
+        <div id="fw-progress" class="fw-progress hidden">
+          <div class="progress-label" id="fw-progress-label" role="status" aria-live="polite">0%</div>
+          <div class="progress-bar-wrap" aria-hidden="true">
+            <div class="progress-bar" id="fw-progress-bar"></div>
+          </div>
+        </div>
+        <span id="fw-status"></span>
+      </div>
     </div>
-    <div id="fw-manual" style="margin-top:4px">
+    <div id="fw-divider" class="source-divider hidden"><span>or your own build</span></div>
+    <div id="fw-manual" class="source-block">
+      <div class="source-heading">Local file <span id="fw-selected-local" class="source-badge">Selected</span></div>
       <input type="file" id="file-input" accept=".bin,.img">
     </div>
-    <div style="font-size:0.8em;color:var(--dim);margin-top:2px" id="fw-hint"></div>
+    <div id="fw-hint" style="font-size:.8em;color:var(--dim);margin-top:.35rem"></div>
 
-    <label>Serial Port</label>
+    <label>Serial port</label>
     <div class="btn-row">
-      <button class="btn btn-secondary" id="port-btn" onclick="selectPort()">Select Serial Port...</button>
+      <button class="btn btn-secondary" id="port-btn" onclick="selectPort()">Select serial port</button>
       <span id="port-name" style="color:var(--dim);align-self:center;font-size:0.9em"></span>
     </div>
 
     <div class="checkbox-row">
       <input type="checkbox" id="break-check">
-      <label for="break-check" style="margin:0">Send Ctrl-C after upload (enter U-Boot console)</label>
+      <label for="break-check" style="margin:0">Send Ctrl-C after upload to interrupt autoboot</label>
     </div>
 
     <div class="btn-row">
-      <button class="btn btn-primary" id="start-btn" onclick="startRecovery()" disabled>Start Recovery</button>
+      <button class="btn btn-primary" id="start-btn" onclick="startRecovery()" disabled>Start recovery</button>
     </div>
   </div>
 
   <!-- Progress Card -->
   <div id="progress-card" class="card progress-section">
-    <h2>Recovery Progress</h2>
+    <h2>Recovery progress</h2>
     <div class="stage-row" id="stages">
       <div class="stage" data-stage="handshake">Handshake</div>
-      <div class="stage" data-stage="ddr">DDR Init</div>
+      <div class="stage" data-stage="ddr">DDR init</div>
       <div class="stage" data-stage="spl">SPL</div>
       <div class="stage" data-stage="uboot">U-Boot</div>
     </div>
-    <div class="progress-bar-wrap">
-      <div class="progress-bar" id="progress-bar">0%</div>
+    <div class="progress-label" id="progress-label" role="status" aria-live="polite">0%</div>
+    <div class="progress-bar-wrap" aria-hidden="true">
+      <div class="progress-bar" id="progress-bar"></div>
     </div>
+    <div class="power-guide" id="power-guide" data-phase="idle" role="status" aria-live="polite" aria-label="Connection timeline, waiting to start">
+      <div class="power-step" data-step="connect">UART wired</div>
+      <div class="power-flow" aria-hidden="true"></div>
+      <div class="power-step" data-step="power">Power camera now</div>
+      <div class="power-flow" aria-hidden="true"></div>
+      <div class="power-step" data-step="powered">Keep powered</div>
+    </div>
+    <div id="recovery-hint" class="recovery-hint" role="status" aria-live="polite">Waiting for the device.</div>
     <div class="log-panel" id="log-panel"></div>
     <div id="status-msg"></div>
 
     <!-- Serial Console (shown after recovery) -->
     <div id="console-section" class="hidden">
-      <div style="margin-top:12px;border-top:1px solid var(--surface2);padding-top:12px">
-        <h2 style="color:var(--accent)">Serial Console</h2>
+      <div class="console-section">
+        <h2>Serial console</h2>
         <div class="log-panel" id="console-output" style="height:200px;margin-bottom:8px"></div>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="console-input"
+        <div class="console-controls">
+          <input type="text" id="console-input" aria-label="Console command"
             placeholder="Type command and press Enter..."
-            style="flex:1;padding:10px 12px;background:var(--surface2);border:1px solid var(--dim);
-                   border-radius:var(--radius);color:var(--text);font-family:'Cascadia Code','Fira Code',monospace;font-size:0.9em;outline:none"
             onkeydown="if(event.key==='Enter')sendConsoleCmd()">
           <button class="btn btn-primary" onclick="sendConsoleCmd()" style="padding:10px 16px">Send</button>
           <button class="btn btn-secondary" onclick="sendCtrlC()" style="padding:10px 12px" title="Send Ctrl-C (0x03) to device">Ctrl-C</button>
@@ -164,15 +264,45 @@ footer a { color: var(--accent); text-decoration: none; }
     </div>
 
     <div class="btn-row">
-      <button class="btn btn-secondary" id="dump-flash-btn" onclick="startFlashDump()">Dump Flash</button>
-      <button class="btn btn-secondary" onclick="downloadLog()">Save Log</button>
+      <button class="btn btn-secondary" id="dump-flash-btn" onclick="startFlashDump()">Dump flash</button>
+      <button class="btn btn-secondary" onclick="downloadLog()">Save log</button>
       <button class="btn btn-secondary" onclick="disconnectConsole()">Disconnect</button>
-      <button class="btn btn-secondary" onclick="resetUI()">New Recovery</button>
+      <button class="btn btn-secondary" onclick="resetUI()">New recovery</button>
+    </div>
+  </div>
+
+  <div id="wiring-card" class="card wiring-card">
+    <h2>UART connection</h2>
+    <div class="wiring-guide">
+      <svg viewBox="0 0 360 132" role="img" aria-labelledby="wire-title wire-desc">
+        <title id="wire-title">Camera UART connection</title>
+        <desc id="wire-desc">Connect USB-UART adapter GND to camera GND, adapter TX to camera RX, and adapter RX to camera TX. Power the camera from its own supply.</desc>
+        <rect x="8" y="26" width="104" height="80" rx="8" class="wiring-device"/>
+        <rect x="248" y="26" width="104" height="80" rx="8" class="wiring-device camera"/>
+        <text x="60" y="48" class="wiring-label">USB-UART</text>
+        <text x="60" y="68" class="wiring-pin">GND</text>
+        <text x="60" y="84" class="wiring-pin">TX</text>
+        <text x="60" y="100" class="wiring-pin">RX</text>
+        <text x="300" y="48" class="wiring-label">Camera board</text>
+        <text x="300" y="68" class="wiring-pin">GND</text>
+        <text x="300" y="84" class="wiring-pin">RX</text>
+        <text x="300" y="100" class="wiring-pin">TX</text>
+        <path class="wire-glow gnd" d="M112 68 H248"/>
+        <path class="wire-glow tx" d="M112 84 H248"/>
+        <path class="wire-glow rx" d="M112 100 H248"/>
+        <path class="wire gnd" d="M112 68 H248"/>
+        <path class="wire tx" d="M112 84 H248"/>
+        <path class="wire rx" d="M112 100 H248"/>
+        <text x="180" y="63" class="wire-label">GND</text>
+        <text x="180" y="79" class="wire-label">TX → RX</text>
+        <text x="180" y="95" class="wire-label">RX → TX</text>
+      </svg>
+      <div class="wiring-note">Connect GND to GND, TX to RX, and RX to TX. Use 3.3 V UART levels. Power the camera from its own supply only when the hint asks for it.</div>
     </div>
   </div>
 
   <footer>
-    <a href="https://github.com/OpenIPC/defib">OpenIPC/defib</a> — WebSerial requires Chrome 89+, Edge 89+, or Opera 76+
+    <a href="https://github.com/OpenIPC/defib">OpenIPC/defib</a>. WebSerial requires Chrome 89+, Edge 89+, or Opera 76+.
   </footer>
 </div>
 
@@ -262,31 +392,51 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // Protocol: Standard HiSilicon
 // ============================================================
 async function sendFrameWithRetry(data, retries, timeoutMs) {
+  let sawNak = false;
   for (let i = 0; i < retries; i++) {
     serialFlush();
     await serialWrite(data);
     try {
       const ack = await serialRead(1, timeoutMs);
       if (ack[0] === 0xaa) return true;
+      if (ack[0] === 0x55) {
+        sawNak = true;
+        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
+      }
     } catch (e) { /* timeout, retry */ }
   }
+  setRecoveryHint(sawNak
+    ? 'Device kept rejecting frames (NAK). Check the image variant.'
+    : 'No ACK from the device. Check the cable and retry recovery.', 'error');
   return false;
 }
 
 async function standardHandshake() {
-  log('Waiting for bootrom... power-cycle the device now!', 'info');
+  log('Waiting for bootrom. Power-cycle the device now.', 'info');
   setStage('handshake');
   let counter = 0;
+  let lastActivity = Date.now();
+  let terminalText = '';
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     try {
       const b = await serialRead(1, 100);
+      lastActivity = Date.now();
+      if (b[0] >= 0x20 && b[0] < 0x7f) {
+        terminalText += String.fromCharCode(b[0]);
+        if (terminalText.length > 512) terminalText = terminalText.slice(-256);
+        observeTerminal(terminalText);
+      }
       if (b[0] === 0x00) continue;
-      if (b[0] === 0x20) counter++; else counter = 0;
+      if (b[0] === 0x20) {
+        counter++;
+        if (counter === 1) setRecoveryHint('BootROM sync bytes detected. Completing handshake.', 'info');
+      } else counter = 0;
       if (counter >= 5) {
         serialFlush();
         await serialWrite(new Uint8Array([0xaa]));
         serialFlush();
-        log('Boot mode entered!', 'info');
+        log('Boot mode entered', 'info');
         return true;
       }
     } catch (e) { /* timeout on read, keep waiting */ }
@@ -346,14 +496,28 @@ async function standardSendFirmware(firmware, profile, chip) {
 async function sendFrmWaitAck(data, timeoutMs = 4000) {
   await serialWrite(data);
   let retries = 0;
+  let sawNak = false;
   const start = Date.now();
+  const failedHint = () => setRecoveryHint(sawNak
+    ? 'Device kept rejecting frames (NAK). Check the image variant.'
+    : 'No ACK from the device. Check the cable and retry recovery.', 'error');
   while (Date.now() - start < timeoutMs && retries < 10) {
     try {
       const r = await serialRead(1, timeoutMs);
       if (r[0] === 0xaa) return true;
-      if (r[0] === 0x55) { await serialWrite(data); retries++; continue; } // NAK
-    } catch (e) { return false; }
+      if (r[0] === 0x55) {
+        sawNak = true;
+        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
+        await serialWrite(data);
+        retries++;
+        continue;
+      }
+    } catch (e) {
+      failedHint();
+      return false;
+    }
   }
+  failedHint();
   return false;
 }
 
@@ -380,13 +544,17 @@ async function sendDataToBootrom(data, address, label, onProgress) {
 }
 
 async function v500Handshake() {
-  log('Waiting for bootrom... power-cycle the device now!', 'info');
+  log('Waiting for bootrom. Power-cycle the device now.', 'info');
   setStage('handshake');
   const frame = appendCrc(new Uint8Array([0xbd,0x00,0xff,0x01,0,0,0,0,0,0,0,0]));
+  let lastActivity = Date.now();
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     await serialWrite(frame);
     try {
       const resp = await serialRead(14, 100);
+      lastActivity = Date.now();
+      observeTerminal(String.fromCharCode(...resp).replace(/[^\x20-\x7e\r\n]/g, ''));
       if (resp[0] === 0xbd && resp[1] === 0x00) {
         const chipId = (resp[8]<<24)|(resp[9]<<16)|(resp[10]<<8)|resp[11];
         log(`Detected SoC: 0x${chipId.toString(16)}`, 'info');
@@ -422,7 +590,7 @@ async function v500SendFirmware(firmware) {
 // Protocol: CV6xx
 // ============================================================
 async function cv6xxHandshake() {
-  log('Waiting for bootrom... power-cycle the device now!', 'info');
+  log('Waiting for bootrom. Power-cycle the device now.', 'info');
   setStage('handshake');
   const frame = new Uint8Array(16);
   frame.set([0xef,0xbe,0xad,0xde,0x12,0x00,0xf0,0x0f]);
@@ -432,12 +600,16 @@ async function cv6xxHandshake() {
   const hsFrame = appendCrcLE(frame);
 
   const buf = [];
+  let lastActivity = Date.now();
   while (true) {
+    warnIfHandshakeSilent(lastActivity);
     await serialWrite(hsFrame);
     await sleep(10);
     const avail = serialReadAvailable();
     for (const b of avail) buf.push(b);
+    if (avail.length) lastActivity = Date.now();
     const str = String.fromCharCode(...buf);
+    if (avail.length) observeTerminal(str);
     if (str.includes('uart ddr') || str.includes('uart flash')) {
       log('BootROM handshake complete', 'info');
       await sleep(500);
@@ -482,6 +654,10 @@ async function cv6xxSendFirmware(firmware) {
 // ============================================================
 let selectedPort = null;
 let firmwareData = null;
+let downloadedFirmware = null;
+let downloadedChip = null;
+let localFirmware = null;
+let firmwareSource = 'local';
 
 // Fallback list of chips with pre-built u-boot on OpenIPC, used only when the
 // release metadata can't be fetched (offline, or api.github.com rate limit).
@@ -543,6 +719,62 @@ async function openIpcProxyUrl(targetUrl) {
   }
 }
 
+function resetFirmwareProgress() {
+  const progress = document.getElementById('fw-progress');
+  const bar = document.getElementById('fw-progress-bar');
+  progress.classList.add('hidden');
+  bar.classList.remove('indeterminate');
+  bar.style.width = '0%';
+  document.getElementById('fw-progress-label').textContent = '0%';
+}
+
+function resetFirmwareDownloadUI() {
+  document.getElementById('fw-download-btn').textContent = 'Download from OpenIPC';
+  document.getElementById('fw-download-btn').disabled = false;
+  document.getElementById('fw-status').textContent = '';
+  resetFirmwareProgress();
+}
+
+function setFirmwareDownloadProgress(received, total, sourceName) {
+  document.getElementById('fw-progress').classList.remove('hidden');
+  const label = document.getElementById('fw-progress-label');
+  const bar = document.getElementById('fw-progress-bar');
+  const size = `${(received / 1024).toFixed(0)} KB`;
+  if (total > 0) {
+    const pct = Math.min(100, Math.round(received / total * 100));
+    bar.classList.remove('indeterminate');
+    bar.style.width = pct + '%';
+    label.textContent = `${sourceName} ${pct}% (${size})`;
+  } else {
+    bar.classList.add('indeterminate');
+    label.textContent = `${sourceName} (${size})`;
+  }
+}
+
+async function readResponseWithProgress(resp, onProgress) {
+  if (!resp.body) {
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    onProgress(bytes.length, bytes.length);
+    return bytes;
+  }
+  const total = Number(resp.headers.get('content-length')) || 0;
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress(received, total);
+  }
+  const bytes = new Uint8Array(received);
+  let pos = 0;
+  for (const chunk of chunks) { bytes.set(chunk, pos); pos += chunk.length; }
+  if (total === 0) onProgress(received, received);
+  return bytes;
+}
+
 async function downloadFirmware() {
   const chip = document.getElementById('chip-select').value;
   if (!chip || !hasFirmware(chip)) return;
@@ -551,17 +783,21 @@ async function downloadFirmware() {
   btn.disabled = true;
   btn.textContent = 'Downloading...';
   status.textContent = '';
+  downloadedFirmware = null;
+  downloadedChip = null;
+  updateStartButton();
+  resetFirmwareProgress();
 
   const name = fwNameForChip(chip);
   let meta = null;
   try {
     meta = (await loadFirmwareIndex()).get(name) || null;
   } catch (e) {
-    log(`Could not read release metadata (${e.message}) — downloading without checksum verification`, 'warn');
+    log(`Could not read release metadata (${e.message}). Downloading without checksum verification.`, 'warn');
   }
   const url = meta ? meta.url : `${FW_DIRECT_BASE}/${fwAssetName(name)}`;
   if (meta && !meta.sha256) {
-    log('Release metadata has no SHA-256 for this asset — falling back to a size check', 'warn');
+    log('Release metadata has no SHA-256 for this asset. Falling back to a size check.', 'warn');
   }
 
   // GitHub blocks direct browser downloads (#113), so proxies are tried in
@@ -571,19 +807,25 @@ async function downloadFirmware() {
   for (const src of fwSourceUrls(url, await openIpcProxyUrl(url))) {
     try {
       btn.textContent = `Downloading via ${src.name}...`;
+      setFirmwareDownloadProgress(0, 0, src.name);
       const resp = await fetch(src.url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const bytes = await readResponseWithProgress(resp, (received, total) =>
+        setFirmwareDownloadProgress(received, total, src.name));
       const actualSha = await sha256Hex(bytes);
       const check = verifyFirmwareBytes(bytes, meta, actualSha);
       if (!check.ok) throw new Error(check.reason);
 
+      setFirmwareDownloadProgress(bytes.length, bytes.length, src.name);
+      downloadedFirmware = bytes;
+      downloadedChip = chip;
+      setFirmwareSource('openipc');
       firmwareData = bytes;
-      status.textContent = `✓ ${(bytes.length / 1024).toFixed(0)} KB`;
+      status.textContent = `${(bytes.length / 1024).toFixed(0)} KB`;
       btn.textContent = 'Re-download';
       btn.disabled = false;
       if (meta && meta.sha256 && actualSha) {
-        log(`Downloaded ${meta.name} via ${src.name} — SHA-256 verified`, 'info');
+        log(`Downloaded ${meta.name} via ${src.name}. SHA-256 verified.`, 'info');
       } else {
         log(`Downloaded ${bytes.length} bytes via ${src.name} (unverified)`, 'warn');
       }
@@ -595,9 +837,11 @@ async function downloadFirmware() {
   }
 
   status.textContent = '';
-  btn.textContent = 'Download failed — retry?';
+  btn.textContent = 'Download failed. Retry?';
   btn.disabled = false;
-  log('U-Boot download failed — every source was rejected:', 'error');
+  resetFirmwareProgress();
+  updateStartButton();
+  log('U-Boot download failed. Every source was rejected.', 'error');
   for (const f of failures) log(`  ${f}`, 'dim');
   log('GitHub no longer sends CORS headers for release assets, so the browser', 'info');
   log('cannot fetch them directly. Download the file manually and select it below:', 'info');
@@ -608,10 +852,21 @@ async function downloadFirmware() {
 function onChipChanged() {
   const chip = document.getElementById('chip-select').value;
   const autoDiv = document.getElementById('fw-auto');
+  const divider = document.getElementById('fw-divider');
   const hint = document.getElementById('fw-hint');
   const btn = document.getElementById('fw-download-btn');
   const status = document.getElementById('fw-status');
   const unsupported = document.getElementById('chip-unsupported');
+  const fileInput = document.getElementById('file-input');
+
+  // A downloaded image belongs to one chip; a file picked from disk stays
+  // available while its input keeps the selection.
+  if (downloadedChip && downloadedChip !== chip) {
+    downloadedFirmware = null;
+    downloadedChip = null;
+    resetFirmwareDownloadUI();
+  }
+  if (!fileInput.files.length) localFirmware = null;
 
   // Frame-blast parts can't be driven from the browser at all — say so up
   // front instead of letting the user download an image and then watch the
@@ -627,36 +882,46 @@ function onChipChanged() {
       `Start it before you power-cycle the camera. ` +
       `<a href="https://github.com/OpenIPC/defib/issues/121" target="_blank" ` +
       `rel="noopener">Tracking issue</a>.`;
-    autoDiv.style.display = 'none';
+    autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
+    setFirmwareSource('local');
     hint.textContent = '';
-    // Deliberately leave firmwareData alone. Start is already blocked by
-    // needsFrameBlast() below, and clearing it here would strand a locally
-    // selected file: the file input keeps its selection, so the normal path
-    // won't reload it (it only clears when no file is selected) and the
-    // change handler won't re-fire — leaving Start disabled on the way back
-    // to a supported chip.
+    // Start stays blocked by needsFrameBlast(), and the local file is kept so
+    // that switching back to a supported chip does not strand the selection.
     updateStartButton();
     return;
   }
   unsupported.style.display = 'none';
 
   if (chip && hasFirmware(chip)) {
-    autoDiv.style.display = '';
-    btn.textContent = `Download U-Boot for ${chip}`;
+    autoDiv.classList.remove('hidden');
+    divider.classList.remove('hidden');
     btn.disabled = false;
-    status.textContent = '';
-    hint.textContent = 'Or select a local U-Boot image below to use your own build.';
+    btn.textContent = `Download U-Boot for ${chip}`;
+    status.textContent = downloadedFirmware ? `${(downloadedFirmware.length / 1024).toFixed(0)} KB` : '';
+    setFirmwareSource(fileInput.files.length ? 'local' : 'openipc');
+    hint.textContent = 'Download a build, or pick your own file. The last one chosen is used.';
   } else if (chip) {
-    autoDiv.style.display = 'none';
-    hint.textContent = 'No OpenIPC build available — select a local U-Boot image.';
+    autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
+    setFirmwareSource('local');
+    hint.textContent = 'No OpenIPC build available. Select a local U-Boot image.';
   } else {
-    autoDiv.style.display = 'none';
+    autoDiv.classList.add('hidden');
+    divider.classList.add('hidden');
+    setFirmwareSource('local');
     hint.textContent = '';
   }
-  // Reset firmware if chip changed (unless user picked local file)
-  if (!document.getElementById('file-input').files.length) {
-    firmwareData = null;
-  }
+  updateStartButton();
+}
+
+function setFirmwareSource(source) {
+  firmwareSource = source;
+  const openipc = source === 'openipc';
+  document.getElementById('fw-selected-openipc').classList.toggle('hidden', !openipc);
+  document.getElementById('fw-selected-local').classList.toggle('hidden', openipc);
+  document.getElementById('fw-auto').classList.toggle('selected', openipc);
+  document.getElementById('fw-manual').classList.toggle('selected', !openipc);
   updateStartButton();
 }
 
@@ -668,26 +933,105 @@ function initChipSelector() {
     ...CV6XX_SOCS
   ];
   const unique = [...new Set(allChips)].sort();
-  sel.innerHTML = '<option value="">— Select chip model —</option>';
+  sel.innerHTML = '<option value="">Select chip model</option>';
   for (const c of unique) {
-    const suffix = needsFrameBlast(c) ? ' — CLI only' : '';
+    const suffix = needsFrameBlast(c) ? ' (CLI only)' : '';
     sel.innerHTML += `<option value="${c}">${c}${suffix}</option>`;
   }
   const usable = unique.filter(c => !needsFrameBlast(c)).length;
   document.getElementById('chip-count').textContent =
     `(${usable} of ${unique.length} supported in browser)`;
   sel.onchange = onChipChanged;
+  initCustomChipSelector(sel);
   // Warm the release index so availability reflects what OpenIPC actually
   // publishes today rather than the hardcoded fallback list. Refresh only if
-  // nothing has been loaded yet — onChipChanged() clears firmwareData, and
+  // nothing has been loaded yet — onChipChanged() clears stale firmware, and
   // this must not discard an image the user already downloaded or picked.
   loadFirmwareIndex().then(() => { if (!firmwareData) onChipChanged(); }, () => {});
+}
+
+function initCustomChipSelector(select) {
+  const trigger = document.getElementById('chip-trigger');
+  const list = document.getElementById('chip-list');
+  let active = 0;
+  let search = '';
+  let searchTimer;
+  const options = Array.from(select.options);
+  const nodes = options.map((option, index) => {
+    const item = document.createElement('div');
+    item.id = `chip-option-${index}`;
+    item.className = 'chip-option';
+    item.setAttribute('role', 'option');
+    item.textContent = option.textContent;
+    item.addEventListener('click', () => choose(index));
+    list.appendChild(item);
+    return item;
+  });
+  function highlight(index) {
+    active = Math.max(0, Math.min(index, nodes.length - 1));
+    nodes.forEach((node, i) => {
+      node.classList.toggle('active', i === active);
+      node.setAttribute('aria-selected', String(i === select.selectedIndex));
+    });
+    trigger.setAttribute('aria-activedescendant', nodes[active].id);
+    if (!list.hidden) nodes[active].scrollIntoView({ block: 'nearest' });
+  }
+  function open() {
+    list.hidden = false;
+    list.setAttribute('aria-hidden', 'false');
+    trigger.setAttribute('aria-expanded', 'true');
+    highlight(select.selectedIndex);
+  }
+  function close() {
+    list.hidden = true;
+    list.setAttribute('aria-hidden', 'true');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-activedescendant');
+  }
+  function choose(index) {
+    const changed = select.selectedIndex !== index;
+    select.selectedIndex = index;
+    trigger.textContent = options[index].textContent;
+    close();
+    trigger.focus();
+    if (changed) select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  trigger.textContent = options[select.selectedIndex].textContent;
+  trigger.addEventListener('click', () => list.hidden ? open() : close());
+  trigger.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) open();
+      else highlight(active + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (!list.hidden && (event.key === 'Home' || event.key === 'End')) {
+      event.preventDefault();
+      highlight(event.key === 'Home' ? 0 : nodes.length - 1);
+    } else if (!list.hidden && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      choose(active);
+    } else if (!list.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    } else if (!list.hidden && event.key === 'Tab') close();
+    else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key !== ' ') {
+      event.preventDefault();
+      if (list.hidden) open();
+      clearTimeout(searchTimer);
+      search += event.key.toLowerCase();
+      searchTimer = setTimeout(() => { search = ''; }, 700);
+      const index = options.findIndex(option => option.textContent.toLowerCase().startsWith(search));
+      if (index >= 0) highlight(index);
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.chip-picker')) close();
+  });
 }
 
 async function selectPort() {
   try {
     selectedPort = await navigator.serial.requestPort();
-    document.getElementById('port-name').textContent = 'Port selected ✓';
+    document.getElementById('port-name').textContent = 'Port selected';
     updateStartButton();
   } catch (e) {
     if (e.name !== 'NotAllowedError') log('Port selection failed: ' + e.message, 'error');
@@ -696,15 +1040,76 @@ async function selectPort() {
 
 document.getElementById('file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
-  if (!file) { firmwareData = null; updateStartButton(); return; }
-  firmwareData = new Uint8Array(await file.arrayBuffer());
-  updateStartButton();
+  if (!file) { localFirmware = null; updateStartButton(); return; }
+  localFirmware = new Uint8Array(await file.arrayBuffer());
+  setFirmwareSource('local');
 });
 
 function updateStartButton() {
   const chip = document.getElementById('chip-select').value;
+  firmwareData = firmwareSource === 'openipc' ? downloadedFirmware : localFirmware;
   document.getElementById('start-btn').disabled =
     !(chip && firmwareData && selectedPort) || needsFrameBlast(chip);
+}
+
+let recoveryHintKey = '';
+
+const POWER_PHASE_LABELS = {
+  idle: 'Connection timeline: waiting to start',
+  connect: 'Step 1. Connect UART and keep the camera powered off.',
+  power: 'Step 2. Power the camera now.',
+  powered: 'Power is on. Keep it connected during the upload.',
+  ready: 'UART console is ready.',
+  error: 'Connection problem. Check wiring and power.'
+};
+
+function setConnectPhase(phase) {
+  const guide = document.getElementById('power-guide');
+  if (!guide || guide.dataset.phase === phase) return;
+  guide.dataset.phase = phase;
+  guide.setAttribute('aria-label', POWER_PHASE_LABELS[phase] || phase);
+}
+
+const STAGE_HINTS = {
+  handshake: 'Power-cycle the camera now. Waiting for BootROM.',
+  ddr: 'Initializing DDR. Do not disconnect.',
+  spl: 'Sending the first-stage loader. Do not disconnect.',
+  uboot: 'Sending U-Boot. Do not disconnect.'
+};
+
+function setRecoveryHint(text, tone = 'info') {
+  const key = tone + ':' + text;
+  if (key === recoveryHintKey) return;
+  recoveryHintKey = key;
+  const el = document.getElementById('recovery-hint');
+  el.textContent = text;
+  el.className = 'recovery-hint' + (tone === 'info' ? '' : ' ' + tone);
+  el.classList.remove('hint-in');
+  void el.offsetWidth;
+  el.classList.add('hint-in');
+}
+
+function observeTerminal(text) {
+  const line = text.toLowerCase();
+  if (/autoboot|hit any key|press any key/.test(line)) {
+    setRecoveryHint('Autoboot countdown detected. Ctrl-C will stop it.', 'warn');
+  } else if (/(^|[\r\n])\s*(?:[a-z0-9._-]+[ >]?)?(?:#|=>)\s*$/.test(line) || /hisilicon[^\r\n]*#/.test(line)) {
+    setRecoveryHint('U-Boot prompt is ready. You can use the console below.', 'success');
+  } else if (/uart ddr|uart flash|bootrom/.test(line)) {
+    setConnectPhase('powered');
+    setRecoveryHint('BootROM is responding. The upload can continue.', 'info');
+  } else if (/ddr[^\r\n]{0,24}(train|init|ok)/.test(line)) {
+    setRecoveryHint('DDR initialization detected. Keep the device powered.', 'info');
+  } else if (/crc|verify fail|bad magic|nack|timeout|refused|rejected|fail/.test(line)) {
+    setRecoveryHint('Transfer error detected. Check the log and retry.', 'error');
+  }
+}
+
+function warnIfHandshakeSilent(lastActivity) {
+  if (Date.now() - lastActivity > 4000) {
+    setConnectPhase('power');
+    setRecoveryHint('Still no response. Check TX/RX and power-cycle the camera.', 'warn');
+  }
 }
 
 function setStage(name) {
@@ -714,19 +1119,22 @@ function setStage(name) {
     if (el.dataset.stage === key && !el.classList.contains('done'))
       el.classList.add('active');
   });
+  setConnectPhase(key === 'handshake' ? 'power' : 'powered');
+  if (STAGE_HINTS[key]) setRecoveryHint(STAGE_HINTS[key]);
 }
 
 function completeStage(name) {
   document.querySelectorAll('.stage').forEach(el => {
     if (el.dataset.stage === name) { el.classList.remove('active'); el.classList.add('done'); }
   });
+  if (name === 'handshake') setConnectPhase('powered');
 }
 
 function setProgress(sent, total, label) {
   const pct = Math.min(100, Math.round(sent / total * 100));
   const bar = document.getElementById('progress-bar');
   bar.style.width = pct + '%';
-  bar.textContent = label ? `${label} ${pct}%` : pct + '%';
+  document.getElementById('progress-label').textContent = label ? `${label} ${pct}%` : pct + '%';
 }
 
 const logBuffer = [];
@@ -737,14 +1145,57 @@ function log(msg, cls = '') {
   panel.innerHTML += `<span class="dim">${time}</span> <span class="${cls}">${msg}</span>\n`;
   panel.scrollTop = panel.scrollHeight;
   logBuffer.push(`${time} ${msg}`);
+  if (cls === 'error' && document.getElementById('progress-card').classList.contains('active')) {
+    setRecoveryHint(msg, 'error');
+  }
 }
 
-function fail(msg) { log(msg, 'error'); return false; }
+const FAIL_HINTS = {
+  handshake: 'Handshake failed. Check the wiring and power, then retry recovery.',
+  ddr: 'Firmware transfer failed during DDR setup. Check the wiring and power, then retry recovery.',
+  spl: 'First-stage loader upload failed. Check the wiring and power, then retry recovery.',
+  gsl: 'GSL upload failed. Check the wiring and power, then retry recovery.',
+  uboot: 'U-Boot upload failed. Check the wiring and power, then retry recovery.',
+  unknown: 'This chip is not supported by the selected image. Pick another source.',
+};
 
-function showResult(success, msg) {
+function failHintFor(msg) {
+  if (/handshake/i.test(msg)) return FAIL_HINTS.handshake;
+  if (/unknown chip/i.test(msg)) return FAIL_HINTS.unknown;
+  if (/ddr/i.test(msg)) return FAIL_HINTS.ddr;
+  if (/spl/i.test(msg)) return FAIL_HINTS.spl;
+  if (/gsl/i.test(msg)) return FAIL_HINTS.gsl;
+  if (/u-?boot/i.test(msg)) return FAIL_HINTS.uboot;
+  if (/chunk/i.test(msg)) return 'Firmware upload was interrupted. Check the cable connection and retry recovery.';
+  return 'Recovery failed. Check the log for details.';
+}
+
+function fail(msg, hint) {
+  log(msg, 'error');
+  document.querySelectorAll('.stage.active').forEach(el => {
+    el.classList.remove('active');
+    el.classList.add('error');
+  });
+  setConnectPhase('error');
+  setRecoveryHint(hint || failHintFor(msg), 'error');
+  return false;
+}
+
+function showResult(success, msg, hint) {
   const el = document.getElementById('status-msg');
-  el.className = 'status-msg ' + (success ? 'success' : 'failure');
+  if (!success) {
+    el.className = '';
+    el.textContent = '';
+    fail(msg, hint);
+    return;
+  }
+  el.className = 'status-msg success';
   el.textContent = msg;
+  el.classList.remove('status-in');
+  void el.offsetWidth;
+  el.classList.add('status-in');
+  setConnectPhase('ready');
+  setRecoveryHint(msg, 'success');
 }
 
 async function resetUI() {
@@ -753,13 +1204,17 @@ async function resetUI() {
   if (serialPort) await closePort();
   // Reset UI
   document.getElementById('setup-card').style.display = '';
+  document.getElementById('wiring-card').style.display = '';
   document.getElementById('progress-card').classList.remove('active');
   document.querySelectorAll('.stage').forEach(el => { el.classList.remove('active','done','error'); });
   document.getElementById('progress-bar').style.width = '0%';
-  document.getElementById('progress-bar').textContent = '0%';
+  document.getElementById('progress-label').textContent = '0%';
+  recoveryHintKey = '';
+  setRecoveryHint('Waiting for the device.', 'info');
   document.getElementById('log-panel').innerHTML = '';
   document.getElementById('status-msg').className = '';
   document.getElementById('status-msg').textContent = '';
+  setConnectPhase('idle');
   document.getElementById('console-section').classList.add('hidden');
   document.getElementById('console-output').textContent = '';
   logBuffer.length = 0;
@@ -770,14 +1225,21 @@ async function startRecovery() {
   const sendBreak = document.getElementById('break-check').checked;
 
   document.getElementById('setup-card').style.display = 'none';
+  document.getElementById('wiring-card').style.display = 'none';
   document.getElementById('progress-card').classList.add('active');
   readBuffer.length = 0;
+  setConnectPhase('connect');
+  setRecoveryHint('Connect UART. Keep the camera powered off until the next step.', 'info');
 
   const startTime = Date.now();
   let success = false;
+  let portOpened = false;
 
   try {
     await openPort(selectedPort);
+    portOpened = true;
+    setConnectPhase('power');
+    setRecoveryHint('Power-cycle the camera now to enter bootrom.', 'info');
 
     if (V500_SOCS.has(chip)) {
       if (!await v500Handshake()) { showResult(false, 'Handshake failed'); return; }
@@ -789,7 +1251,7 @@ async function startRecovery() {
       success = await cv6xxSendFirmware(firmwareData);
     } else {
       const profile = PROFILES[chip];
-      if (!profile) { log('No profile for chip: ' + chip, 'error'); showResult(false, 'Unknown chip'); return; }
+      if (!profile) { showResult(false, 'Unknown chip: ' + chip); return; }
       if (!await standardHandshake()) { showResult(false, 'Handshake failed'); return; }
       completeStage('handshake');
       success = await standardSendFirmware(firmwareData, profile, chip);
@@ -806,6 +1268,7 @@ async function startRecovery() {
           const rd = await serialRead(256, 200);
           for (const b of rd) breakBuf.push(b);
           const text = String.fromCharCode(...breakBuf);
+          observeTerminal(text);
           if (text.toLowerCase().includes('autoboot')) {
             log('Autoboot detected, sending Ctrl-C...', 'info');
             for (let i = 0; i < 20; i++) { await serialWrite(new Uint8Array([0x03])); await sleep(100); }
@@ -813,29 +1276,37 @@ async function startRecovery() {
             break;
           }
           if ((text.includes('hisilicon') && text.includes('# ')) || text.includes('=> ')) {
+            setRecoveryHint('U-Boot prompt detected. The console will open.', 'success');
             promptFound = true;
             break;
           }
         } catch (e) { /* timeout */ }
       }
       if (promptFound) log('U-Boot console ready', 'info');
-      else log('U-Boot prompt not detected within 15s', 'warn');
+      else {
+        log('U-Boot prompt not detected within 15s', 'warn');
+        setRecoveryHint('U-Boot prompt was not detected. Use the console below if it started.', 'warn');
+      }
     }
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     if (success) {
       setProgress(1, 1, 'Done');
       log(`Recovery complete in ${elapsed}s`, 'info');
-      showResult(true, `Recovery successful! (${elapsed}s)`);
+      showResult(true, `Recovery successful (${elapsed}s)`);
       // Keep port open and enter serial console mode
       enterConsoleMode();
       return; // Don't close port
-    } else {
-      showResult(false, 'Recovery failed — check log for details');
     }
+    // On failure the stage functions already called fail() with a stage-specific
+    // hint; do not overwrite it with the generic message here.
   } catch (e) {
-    log('Error: ' + e.message, 'error');
-    showResult(false, 'Error: ' + e.message);
+    const message = portOpened
+      ? 'Recovery failed: ' + e.message
+      : 'Could not open the serial port. ' + e.message + '. Close other apps using it and select the port again.';
+    showResult(false, message, portOpened
+      ? 'Recovery failed. Check the log for details.'
+      : 'Could not open the serial port. Check the connection and try again.');
   }
   await closePort();
 }
@@ -849,7 +1320,9 @@ function enterConsoleMode() {
   consoleActive = true;
   document.getElementById('console-section').classList.remove('hidden');
   document.getElementById('console-input').focus();
-  consoleLog('--- Serial Console (type commands below) ---');
+  consoleLog('Serial console');
+  setConnectPhase('ready');
+  setRecoveryHint('Serial console is open. Type commands below.', 'info');
   consoleReadLoop();
 }
 
@@ -872,12 +1345,13 @@ async function consoleReadLoop() {
       if (avail.length > 0) {
         const text = new TextDecoder().decode(avail);
         consoleLog(text);
+        observeTerminal(text);
         consoleRecent += text;
         if (consoleRecent.length > 2048) consoleRecent = consoleRecent.slice(-1024);
         // Auto-detect autoboot and send Ctrl-C
         if (!autobootHandled && consoleRecent.toLowerCase().includes('autoboot')) {
           autobootHandled = true;
-          log('Autoboot detected! Sending Ctrl-C...', 'warn');
+          log('Autoboot detected. Sending Ctrl-C...', 'warn');
           for (let i = 0; i < 20; i++) { await serialWrite(new Uint8Array([0x03])); await sleep(100); }
         }
       } else {
@@ -1023,7 +1497,7 @@ async function startFlashDump() {
     log(`Flash dump failed: ${e.message}`, 'error');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Dump Flash';
+    btn.textContent = 'Dump flash';
   }
 }
 
