@@ -819,7 +819,7 @@ async function downloadFirmware() {
       setFirmwareDownloadProgress(bytes.length, bytes.length, src.name);
       downloadedFirmware = bytes;
       downloadedChip = chip;
-      firmwareSource = 'openipc';
+      setFirmwareSource('openipc');
       firmwareData = bytes;
       status.textContent = `${(bytes.length / 1024).toFixed(0)} KB`;
       btn.textContent = 'Re-download';
@@ -1297,9 +1297,9 @@ async function startRecovery() {
       // Keep port open and enter serial console mode
       enterConsoleMode();
       return; // Don't close port
-    } else {
-      showResult(false, 'Recovery failed. Check the log for details.');
     }
+    // On failure the stage functions already called fail() with a stage-specific
+    // hint; do not overwrite it with the generic message here.
   } catch (e) {
     const message = portOpened
       ? 'Recovery failed: ' + e.message
