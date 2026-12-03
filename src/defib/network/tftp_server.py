@@ -726,5 +726,7 @@ async def start_tftp_server(
                      bind_addr, port, len(files), total)
     else:
         logger.info("TFTP server listening on %s:%d (serving %d bytes)", bind_addr, port, total)
-    assert isinstance(transport, asyncio.DatagramTransport)
+    # No isinstance check: before Python 3.12 the selector loop's UDP
+    # transport did not derive from asyncio.DatagramTransport (it does now),
+    # though it has every method a datagram endpoint needs.
     return transport, protocol
