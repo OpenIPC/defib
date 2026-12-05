@@ -359,6 +359,10 @@ class HiSiliconCV6xx(BootProtocol):
     def matches(cls, chip_name: str) -> bool:
         return chip_name.lower() in CV6XX_SOCS
 
+    @classmethod
+    def family(cls) -> frozenset[str]:
+        return CV6XX_SOCS
+
     async def handshake(
         self,
         transport: Transport,

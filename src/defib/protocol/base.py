@@ -30,6 +30,15 @@ class BootProtocol(ABC):
     def matches(cls, chip_name: str) -> bool:
         """Return True if this protocol handles the given SoC chip name."""
 
+    @classmethod
+    def family(cls) -> frozenset[str]:
+        """The chips this protocol is the only one for, when it has a fixed list.
+
+        ``detect`` names them: a handshake tells the family, not the chip.
+        Empty for protocols that match by profile.
+        """
+        return frozenset()
+
     @abstractmethod
     async def handshake(
         self,

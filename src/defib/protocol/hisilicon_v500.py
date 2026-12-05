@@ -204,6 +204,10 @@ class HiSiliconV500(BootProtocol):
     def matches(cls, chip_name: str) -> bool:
         return chip_name.lower() in V500_SOCS
 
+    @classmethod
+    def family(cls) -> frozenset[str]:
+        return V500_SOCS
+
     async def handshake(
         self,
         transport: Transport,

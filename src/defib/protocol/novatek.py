@@ -203,6 +203,10 @@ class Novatek(BootProtocol):
     def matches(cls, chip_name: str) -> bool:
         return chip_name.lower().split(":", 1)[0] in NOVATEK_SOCS
 
+    @classmethod
+    def family(cls) -> frozenset[str]:
+        return NOVATEK_SOCS
+
     def set_target(self, chip: str, flash_type: str = "nor") -> None:
         """Which folder of the archive this session uses."""
         self._chip = chip.lower().split(":", 1)[0]

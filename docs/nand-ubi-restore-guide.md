@@ -114,11 +114,30 @@ Note: U-Boot's `nand read` gives you a raw dump (like `/dev/mtdN`). For UBI part
 
 ### Method 3: Using defib dump-flash
 
-For NOR flash cameras, defib can dump the entire flash:
+defib can dump the entire flash through a U-Boot console. SPI NOR is read
+with `sf read`; when U-Boot has no SPI NOR, `nand info` finds the NAND, its
+size is probed, and it is read with `nand read` one run of good blocks at a
+time, so the image stays in flash order and bad blocks come out as 0xFF.
 
 ```bash
 defib dump-flash -p /dev/ttyUSB0 -o flash_dump.bin --size 16MB
 ```
+
+A NAND is usually too big for the md.b hex dump over 115200 baud (128 MiB
+takes about 15 hours). Use `--tftp <host-ip>`, which needs a U-Boot with
+`tftpput` (OpenIPC's has it): a NAND bigger than the RAM free below U-Boot
+goes up in several parts, each checked against U-Boot's crc32. When the
+stock U-Boot cannot be interrupted, load OpenIPC's into RAM first:
+
+```bash
+defib burn -c hi3519dv500:dmebpro --nand -p /dev/ttyUSB0 -b
+defib dump-flash -c hi3519dv500 -p /dev/ttyUSB0 -o nand.bin --tftp 192.168.1.10
+```
+
+`burn` itself writes nothing, but OpenIPC's NAND U-Boot saves its default
+environment once at start when the env area (NAND 0xC0000) begins with
+0xFFFFFFFF. On a stock layout that block is usually unused padding, but
+it is a write; it never happens when the area holds data.
 
 ## Preparing the restore directory
 

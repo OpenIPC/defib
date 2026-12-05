@@ -680,12 +680,20 @@ async def _detect_async(port: str, output: str, timeout: float) -> None:
                             "chip_id": result.chip_id,
                             "board_id": result.board_id,
                             "message": result.message,
+                            "chips": sorted(protocol_cls.family()),
                         }))
                     else:
                         console.print(f"\n[green bold]Detected![/green bold] {protocol_cls.name()}")
                         console.print(f"  {result.message}")
                         if result.chip_id:
                             console.print(f"  Chip ID: {hex(result.chip_id)}")
+                        family = sorted(protocol_cls.family())
+                        if family:
+                            console.print(
+                                "  That is the boot ROM family; the chip is one of: "
+                                + ", ".join(family)
+                                + ". Pass the one on the board with -c."
+                            )
                     return
             except Exception:
                 continue
@@ -844,6 +852,8 @@ def dump_flash_cmd(
 
     For most chips this drives a U-Boot serial console, so U-Boot must
     already be running (connect first, or use after 'defib burn').
+    SPI NOR is read with sf; a board without it is read with nand, in
+    flash order, bad blocks as 0xFF.
 
     With --tftp the image travels over Ethernet (U-Boot tftpput to a TFTP
     server defib runs) and is kept only if its CRC32 matches the device's:
