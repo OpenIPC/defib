@@ -584,7 +584,8 @@ async def stage_nand(
     ``nand read`` skips bad blocks, which would shift everything after one,
     so each read covers only a run of good blocks and the bad ones are
     filled with 0xFF. A run that fails (an ECC error) is read again block by
-    block; a block that still fails keeps what U-Boot read, with a warning.
+    block; a block that still fails ends the dump, since what U-Boot left in
+    RAM for it is unknown and a backup must not carry it unmarked.
     """
     block = nand.erase_size
     bad = set(nand.bad_blocks)
@@ -605,8 +606,11 @@ async def stage_nand(
         elif not await _nand_read(transport, dst, pos, n):
             for b in range(pos, run_end, block):
                 bn = min(block, run_end - b)
-                if not await _nand_read(transport, dst + (b - pos), b, bn) and on_log:
-                    on_log(f"Warning: nand read of block 0x{b:x} reported an error")
+                if not await _nand_read(transport, dst + (b - pos), b, bn):
+                    raise RuntimeError(
+                        f"nand read of the block at 0x{b:x} failed (uncorrectable "
+                        "ECC error?); the dump stops rather than keep unknown bytes"
+                    )
         pos = run_end
 
 
@@ -632,9 +636,10 @@ async def probe_flash(
     ``sf probe`` came up empty.
     """
     probe = ""
-    if flash_size is None:
-        flash_size = await detect_flash(transport, on_log, boot_log=boot_log)
-    if flash_size is not None:
+    nor_size = flash_size
+    if nor_size is None:
+        nor_size = await detect_flash(transport, on_log, boot_log=boot_log)
+    if nor_size is not None:
         # Always run sf probe before sf read — even if we already know the
         # flash size from boot log. Without sf probe, the SPI flash subsystem
         # isn't initialized and sf read silently writes nothing to RAM.
@@ -644,8 +649,10 @@ async def probe_flash(
         if not at_uboot_prompt(probe):
             raise RuntimeError(NO_UBOOT_CONSOLE)
         if "error" not in probe.lower() and "fail" not in probe.lower():
-            return flash_size, None
+            return nor_size, None
 
+    # A size read off the boot log is a NOR guess (it may be a NAND read
+    # offset such as 0x100000); only a size the caller gave skips the probe.
     nand = await detect_nand(transport, ram_addr, flash_size, on_log)
     if nand is not None:
         return min(flash_size or nand.size, nand.size), nand
@@ -908,7 +915,9 @@ async def dump_flash(
         transport, f"md.b 0x{ram_addr:x} 10", timeout=5.0, wait_for="# ",
     )
     check_data = parse_md_output(check_resp)
-    if len(check_data) >= 16:
+    # NAND reads were each checked for "read: OK", and an erased or bad
+    # first block is legitimately all 0xFF there.
+    if len(check_data) >= 16 and nand is None:
         # Detect garbage patterns
         unique = len(set(check_data[:16]))
         all_same = unique == 1
@@ -1289,6 +1298,9 @@ async def dump_flash_tftp(
                     )
                 f.write(data)
                 image_crc = zlib.crc32(data, image_crc)
+                # Parts of a 512 MiB NAND must not pile up in host memory.
+                proto.release_upload(name)
+                del data
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

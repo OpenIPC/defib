@@ -20,10 +20,12 @@ from defib.flashdump import (
     detect_nand,
     detect_ram_staging_addr,
     dump_flash,
+    probe_flash,
     dump_flash_tftp,
     get_ram_staging_addr,
 )
 from defib.protocol.hisilicon_cv6xx import HiSiliconCV6xx
+from defib.network.tftp_server import TFTPServerProtocol
 from defib.protocol.hisilicon_standard import HiSiliconStandard
 from defib.transport.base import Transport, TransportTimeout
 from tests.test_flashdump_tftp import _free_udp_port, _tftp_put
@@ -40,9 +42,10 @@ class FakeNandUBoot(Transport):
     def __init__(
         self, chip: bytes, bad: set[int] | None = None, *,
         sp_start: int = 0x5FB00000, ecc_fail: set[int] | None = None,
-        raw_ok: bool = True,
+        raw_ok: bool = True, dead: set[int] | None = None,
     ) -> None:
         self.raw_ok = raw_ok
+        self.dead = set(dead or ())  # blocks no read gets through
         self.chip = chip
         self.bad = set(bad or ())
         self.ecc_fail = set(ecc_fail or ())  # blocks whose multi-block reads fail
@@ -83,7 +86,7 @@ class FakeNandUBoot(Transport):
         if off >= len(self.chip) or off + n > len(self.chip):
             return "Offset exceeds device limit\r\n"
         span = range(off - off % BLOCK, off + n, BLOCK)
-        if len(span) > 1 and self.ecc_fail & set(span):
+        if (len(span) > 1 and self.ecc_fail & set(span)) or self.dead & set(span):
             return f"NAND read from offset {off:x} failed -74\r\n 0 bytes read: ERROR\r\n"
         dst = self._ram(addr)
         got = bytearray()
@@ -348,3 +351,51 @@ async def test_tftp_dump_of_nand_bigger_than_ram_goes_in_parts(tmp_path: Path) -
     assert progress[-1] == 5 * BLOCK
     assert not (tmp_path / "nand.bin.part").exists()
     _no_flash_writes(fake.commands)
+
+
+async def test_boot_log_size_guess_does_not_cut_a_nand_short() -> None:
+    # A NAND board's console log: "offset 0x100000" reads like a 1 MiB NOR.
+    log = "NAND read: device 0 offset 0x100000, size 0x20000\n 131072 bytes read: OK\n"
+    fake = FakeNandUBoot(bytes(16 * 1024 * 1024))
+    size, nand = await probe_flash(fake, RAM, None, boot_log=log)
+    assert nand is not None
+    assert size == 16 * 1024 * 1024
+
+
+async def test_a_block_that_cannot_be_read_fails_the_dump(tmp_path: Path) -> None:
+    fake = FakeNandUBoot(_chip(3), dead={BLOCK})
+    out = tmp_path / "nand.bin"
+    with pytest.raises(RuntimeError, match="0x20000"):
+        await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=3 * BLOCK)
+    assert not out.exists()
+
+
+async def test_tftp_dump_with_an_unreadable_block_keeps_nothing(tmp_path: Path) -> None:
+    fake = FakeNandUBoot(_chip(3), dead={2 * BLOCK})
+    out = tmp_path / "nand.bin"
+    with pytest.raises(RuntimeError, match="0x40000"):
+        await dump_flash_tftp(
+            fake, str(out), server_ip="127.0.0.1", tftp_port=_free_udp_port(),
+            bind_addr="127.0.0.1", chip="hi3519dv500", flash_size=3 * BLOCK,
+        )
+    assert not out.exists()
+    assert not (tmp_path / "nand.bin.part").exists()
+
+
+@pytest.mark.parametrize("bad", [set(), {0}])
+async def test_md_dump_of_nand_starting_with_0xff(tmp_path: Path, bad: set[int]) -> None:
+    # An erased first block, or a bad one filled with 0xFF, is a real image.
+    chip = bytearray(_chip(2))
+    chip[:BLOCK] = b"\xff" * BLOCK
+    fake = FakeNandUBoot(bytes(chip), bad)
+    out = tmp_path / "nand.bin"
+    await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=2 * BLOCK)
+    assert out.read_bytes() == bytes(chip)
+
+
+def test_released_upload_is_dropped_and_refused() -> None:
+    proto = TFTPServerProtocol(uploads={"part1.bin": 16})
+    proto.received["part1.bin"] = b"x" * 16
+    proto.release_upload("part1.bin")
+    assert "part1.bin" not in proto.received
+    assert "part1.bin" not in proto._uploads_allowed
