@@ -134,6 +134,10 @@ defib burn -c hi3519dv500:dmebpro --nand -p /dev/ttyUSB0 -b
 defib dump-flash -c hi3519dv500 -p /dev/ttyUSB0 -o nand.bin --tftp 192.168.1.10
 ```
 
+Hi3519DV500 boards with the same boot ROM board ID need different images:
+if `burn` reports that the SPL refused the U-Boot image, try the other
+variant (`hi3519dv500:dmeb` / `hi3519dv500:dmebpro`).
+
 `burn` itself writes nothing, but OpenIPC's NAND U-Boot saves its default
 environment once at start when the env area (NAND 0xC0000) begins with
 0xFFFFFFFF. On a stock layout that block is usually unused padding, but

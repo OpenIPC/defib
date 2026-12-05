@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import defib.flashdump as flashdump
 from defib.flashdump import (
     NO_UBOOT_CONSOLE,
     STACK_MARGIN,
@@ -23,6 +24,7 @@ from defib.flashdump import (
     probe_flash,
     dump_flash_tftp,
     get_ram_staging_addr,
+    parse_size,
 )
 from defib.protocol.hisilicon_cv6xx import HiSiliconCV6xx
 from defib.network.tftp_server import TFTPServerProtocol
@@ -46,6 +48,9 @@ class FakeNandUBoot(Transport):
     ) -> None:
         self.raw_ok = raw_ok
         self.dead = set(dead or ())  # blocks no read gets through
+        self.hang_over: int | None = None  # a nand read longer than this never ends
+        self.hung = False
+        self.typed_while_busy = 0
         self.chip = chip
         self.bad = set(bad or ())
         self.ecc_fail = set(ecc_fail or ())  # blocks whose multi-block reads fail
@@ -72,14 +77,22 @@ class FakeNandUBoot(Transport):
         return out
 
     async def write(self, data: bytes) -> None:
+        # U-Boot's line editor echoes each key as it is typed.
         for b in data:
+            if self.hung:
+                self.typed_while_busy += 1
+                continue
             if b == 0x0D:
                 cmd = self.line.decode()
                 self.line.clear()
-                self.rx += cmd.encode() + b"\r\n"
+                self.rx += b"\r\n"
                 self._run(cmd)
+            elif b == 0x03:
+                self.line.clear()
+                self.rx += b"<INTERRUPT>\r\n" + PROMPT
             else:
                 self.line.append(b)
+                self.rx.append(b)
 
     def _nand_read(self, addr: int, off: int, n: int) -> str:
         """U-Boot's nand_read_skip_bad: bad blocks are passed over."""
@@ -129,7 +142,11 @@ class FakeNandUBoot(Transport):
                 res = "OK" if self.raw_ok else "ERROR"
                 out = f"\r\nNAND read:  {PAGE + OOB} bytes read: {res}\r\n"
         elif argv[:2] == ["nand", "read"]:
-            out = self._nand_read(*(int(a, 16) for a in argv[2:5]))
+            addr, off, n = (int(a, 16) for a in argv[2:5])
+            if self.hang_over is not None and n > self.hang_over:
+                self.hung = True
+                return
+            out = self._nand_read(addr, off, n)
         elif argv[0] == "mw.b":
             addr, val, n = (int(a, 16) for a in argv[1:4])
             self.ram[self._ram(addr):self._ram(addr) + n] = bytes([val]) * n
@@ -399,3 +416,59 @@ def test_released_upload_is_dropped_and_refused() -> None:
     proto.release_upload("part1.bin")
     assert "part1.bin" not in proto.received
     assert "part1.bin" not in proto._uploads_allowed
+
+
+# --- after the first real run (firmware#3101): a 128 MiB GD5F1GM7 -----------------
+
+
+@pytest.mark.parametrize("text,size", [
+    ("128MB", 128 << 20), ("128M", 128 << 20), ("128MiB", 128 << 20),
+    ("16mb", 16 << 20), ("1GB", 1 << 30), ("0x8000000", 128 << 20), ("4096", 4096),
+])
+def test_parse_size(text: str, size: int) -> None:
+    assert parse_size(text) == size
+
+
+async def test_an_unclear_size_probe_answer_is_not_the_end_of_the_chip() -> None:
+    # One run reported 32 MiB for a 128 MiB chip: an answer that was not
+    # "Offset exceeds device limit" had ended the probe.
+    class Garbled(FakeNandUBoot):
+        def _run(self, cmd: str) -> None:
+            if cmd.startswith("nand read.raw") and int(cmd.split()[3], 16) > 0x2000000:
+                self.rx += b"Usage:\r\nnand - NAND sub-system\r\n" + PROMPT
+            else:
+                super()._run(cmd)
+
+    with pytest.raises(RuntimeError, match="--size"):
+        await detect_nand(Garbled(bytes(128 * 1024 * 1024)), RAM)
+
+
+async def test_long_runs_are_read_in_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(flashdump, "NAND_READ_CHUNK", 2 * BLOCK)
+    fake = FakeNandUBoot(_chip(5), {3 * BLOCK})
+    out = tmp_path / "nand.bin"
+    await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=5 * BLOCK)
+    assert out.read_bytes() == _expected(fake.chip, {3 * BLOCK})
+    reads = [c for c in fake.commands if c.startswith("nand read ")]
+    assert reads == [
+        f"nand read 0x{RAM:x} 0x0 0x{2 * BLOCK:x}",
+        f"nand read 0x{RAM + 2 * BLOCK:x} 0x{2 * BLOCK:x} 0x{BLOCK:x}",
+        f"nand read 0x{RAM + 4 * BLOCK:x} 0x{4 * BLOCK:x} 0x{BLOCK:x}",
+    ]
+
+
+async def test_a_read_that_overruns_is_a_timeout_and_nothing_is_typed_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The second run: no prompt after a long read was taken for a failed
+    # read, block-by-block retries were typed into a busy U-Boot, and the
+    # next run found it unresponsive.
+    monkeypatch.setattr(flashdump, "NAND_READ_TIMEOUT_FLOOR", 0.5)
+    fake = FakeNandUBoot(_chip(3))
+    fake.hang_over = BLOCK
+    with pytest.raises(RuntimeError, match="did not finish 'nand read"):
+        await dump_flash(fake, str(tmp_path / "d.bin"), chip="hi3519dv500", flash_size=3 * BLOCK)
+    assert fake.commands[-1].startswith("nand read 0x42000000 0x0 ")
+    assert fake.typed_while_busy == 0

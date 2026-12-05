@@ -890,7 +890,7 @@ async def _dump_flash_async(
 
     from rich.console import Console
 
-    from defib.flashdump import FLASH_SIZES, dump_flash, dump_flash_tftp
+    from defib.flashdump import dump_flash, dump_flash_tftp, parse_size
     from defib.transport.serial_platform import create_transport, normalize_port_name
     from defib.vendors.xiongmai import XM_CHAINLOAD_ADDR
 
@@ -934,15 +934,11 @@ async def _dump_flash_async(
     # Parse size
     flash_size = None
     if size:
-        size_upper = size.upper()
-        if size_upper in FLASH_SIZES:
-            flash_size = FLASH_SIZES[size_upper]
-        else:
-            try:
-                flash_size = int(size, 0)
-            except ValueError:
-                console.print(f"[red]Invalid size:[/red] {size}. Use 8MB, 16MB, 32MB, or hex value.")
-                raise typer.Exit(1)
+        try:
+            flash_size = parse_size(size)
+        except ValueError:
+            console.print(f"[red]Invalid size:[/red] {size}. Use e.g. 16MB, 128MB, 1GB, or a hex value.")
+            raise typer.Exit(1)
 
     if output == "human":
         console.print("[bold]Flash Dump[/bold]")
