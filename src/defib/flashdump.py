@@ -482,8 +482,42 @@ NAND_SIZES = tuple(1 << n for n in range(24, 34))  # 16 MiB .. 8 GiB
 STACK_MARGIN = 0x1000000
 # RAM window when bdinfo says nothing of where U-Boot sits.
 NAND_FALLBACK_WINDOW = 0x2000000
-# `nand read` time budget; SPI NAND with on-die ECC reads several MiB/s.
-NAND_READ_BYTES_PER_SECOND = 1024 * 1024
+# One `nand read` covers at most this much: U-Boot prints nothing until a
+# read ends, so a long one is indistinguishable from a hung board, and keys
+# typed while it runs pile up as commands. Its budget assumes a slow
+# controller; a read that overruns it is reported as such, never as an error.
+NAND_READ_CHUNK = 0x800000
+NAND_READ_MIN_BYTES_PER_SECOND = 128 * 1024
+NAND_READ_TIMEOUT_FLOOR = 30.0
+
+
+def parse_size(text: str) -> int:
+    """A flash size as typed: 16MB, 128M, 128MiB, 1G, 0x8000000 or 8388608."""
+    m = re.fullmatch(r"\s*(\d+)\s*([KMG])(?:i?B)?\s*", text, re.IGNORECASE)
+    if m:
+        return int(m.group(1)) << {"K": 10, "M": 20, "G": 30}[m.group(2).upper()]
+    return int(text.strip(), 0)
+
+
+async def _uboot_strict(transport: Transport, cmd: str, timeout: float) -> str:
+    """Run one command of the NAND path, so that its answer is its own.
+
+    The line is typed with every character's echo checked before Enter, so
+    a busy U-Boot (still in an earlier read) or a dropped byte stops it
+    instead of running something else, and stale output cannot pass for
+    this command's. A missing prompt is a timeout, not a failed command.
+    """
+    try:
+        return await send_command(
+            transport, cmd, timeout=timeout, wait_for="# ",
+            verify_echo=True, require_prompt=True,
+        )
+    except TransportTimeout as exc:
+        raise RuntimeError(
+            f"U-Boot did not finish '{cmd}' within {timeout:.0f} s ({exc}). It may "
+            "still be busy: power-cycle the board and load U-Boot again before "
+            "retrying."
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -519,13 +553,20 @@ async def detect_nand(
     erase = int(m.group(1)) * 1024
 
     if size is None:
+        # Only "exceeds" ends the probe. Any other answer (a usage line, an
+        # unknown command, text of something else) would otherwise end it
+        # early and pass a short chip for a whole one.
         for cand in NAND_SIZES:
-            r = await send_command(
-                transport, f"nand read.raw 0x{ram_addr:x} 0x{cand - erase:x} 1",
-                timeout=5.0, wait_for="# ",
+            r = await _uboot_strict(
+                transport, f"nand read.raw 0x{ram_addr:x} 0x{cand - erase:x} 1", 10.0,
             )
-            if "exceeds" in r or "bytes read:" not in r:
+            if "exceeds" in r:
                 break
+            if "bytes read:" not in r:
+                raise RuntimeError(
+                    "Found a NAND, but could not probe its size; specify it with "
+                    f"--size (e.g. --size 128MB). U-Boot said: {r.strip()[-200:]}"
+                )
             size = cand
         if size is None:
             raise RuntimeError(
@@ -533,7 +574,7 @@ async def detect_nand(
                 "Specify it with --size."
             )
 
-    resp = await send_command(transport, "nand bad", timeout=30.0, wait_for="# ")
+    resp = await _uboot_strict(transport, "nand bad", 60.0)
     bad = sorted({
         int(b, 16) for b in re.findall(r"(?m)^\s+([0-9a-fA-F]{8,16})\s*$", resp)
         if int(b, 16) < size
@@ -556,7 +597,7 @@ async def nand_ram_window(
     with U-Boot relocated to 0x5ff00000). U-Boot's stack start bounds what
     is free above the staging address.
     """
-    resp = await send_command(transport, "bdinfo", timeout=3.0, wait_for="# ")
+    resp = await _uboot_strict(transport, "bdinfo", 10.0)
     m = (re.search(r"sp start\s*=\s*(0x[0-9a-fA-F]+)", resp)
          or re.search(r"relocaddr\s*=\s*(0x[0-9a-fA-F]+)", resp))
     if m:
@@ -583,43 +624,60 @@ async def stage_nand(
 
     ``nand read`` skips bad blocks, which would shift everything after one,
     so each read covers only a run of good blocks and the bad ones are
-    filled with 0xFF. A run that fails (an ECC error) is read again block by
-    block; a block that still fails ends the dump, since what U-Boot left in
-    RAM for it is unknown and a backup must not carry it unmarked.
+    filled with 0xFF. Reads are at most NAND_READ_CHUNK long. One that
+    U-Boot answers with an error is read again block by block; a block that
+    still fails ends the dump, since what U-Boot left in RAM for it is
+    unknown and a backup must not carry it unmarked. U-Boot's own words go
+    into the error.
     """
     block = nand.erase_size
+    chunk = max(block, NAND_READ_CHUNK - NAND_READ_CHUNK % block)
     bad = set(nand.bad_blocks)
     end = offset + length
     pos = offset
+    done = 0
+    next_report = 0x1000000
+    started = time.monotonic()
     while pos < end:
         is_bad = pos in bad
         run_end = pos + block
-        while run_end < end and (run_end in bad) == is_bad:
+        while run_end < end and (run_end in bad) == is_bad and (
+            is_bad or run_end - pos < chunk
+        ):
             run_end += block
         run_end = min(run_end, end)
         n = run_end - pos
         dst = ram_addr + (pos - offset)
         if is_bad:
-            await send_command(
-                transport, f"mw.b 0x{dst:x} 0xff 0x{n:x}", timeout=10.0, wait_for="# ",
-            )
-        elif not await _nand_read(transport, dst, pos, n):
-            for b in range(pos, run_end, block):
-                bn = min(block, run_end - b)
-                if not await _nand_read(transport, dst + (b - pos), b, bn):
-                    raise RuntimeError(
-                        f"nand read of the block at 0x{b:x} failed (uncorrectable "
-                        "ECC error?); the dump stops rather than keep unknown bytes"
-                    )
+            await _uboot_strict(transport, f"mw.b 0x{dst:x} 0xff 0x{n:x}", 30.0)
+        else:
+            resp = await _nand_read(transport, dst, pos, n)
+            if "read: OK" not in resp:
+                for b in range(pos, run_end, block):
+                    bn = min(block, run_end - b)
+                    resp = await _nand_read(transport, dst + (b - pos), b, bn)
+                    if "read: OK" not in resp:
+                        raise RuntimeError(
+                            f"nand read of the block at 0x{b:x} failed; the dump "
+                            "stops rather than keep unknown bytes. U-Boot said: "
+                            f"{resp.strip()[-200:]}"
+                        )
         pos = run_end
+        done += n
+        if on_log and (pos == end or done >= next_report):
+            next_report = done + 0x1000000
+            secs = max(time.monotonic() - started, 1e-3)
+            on_log(
+                f"  NAND read to 0x{pos:x}: {done // 1024} KiB in {secs:.0f} s "
+                f"({done / 1024 / secs:.0f} KiB/s)"
+            )
 
 
-async def _nand_read(transport: Transport, dst: int, offset: int, n: int) -> bool:
-    resp = await send_command(
+async def _nand_read(transport: Transport, dst: int, offset: int, n: int) -> str:
+    return await _uboot_strict(
         transport, f"nand read 0x{dst:x} 0x{offset:x} 0x{n:x}",
-        timeout=30.0 + n / NAND_READ_BYTES_PER_SECOND, wait_for="# ",
+        NAND_READ_TIMEOUT_FLOOR + n / NAND_READ_MIN_BYTES_PER_SECOND,
     )
-    return "read: OK" in resp
 
 
 async def probe_flash(
