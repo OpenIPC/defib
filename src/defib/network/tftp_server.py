@@ -423,6 +423,14 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         logger.warning("TFTP upload of %s refused: %s", upload.filename, msg)
         self._send_error(upload.addr, code, msg)
 
+    def release_upload(self, filename: str) -> None:
+        """Let go of a finished upload the caller has stored elsewhere.
+
+        The name stops being accepted too, so it cannot be sent again.
+        """
+        self.received.pop(filename, None)
+        self._uploads_allowed.pop(filename, None)
+
     async def wait_for_upload(self, filename: str, timeout: float = 300.0) -> bytes | None:
         """Wait until ``filename`` has been uploaded in full; None on timeout."""
         loop = asyncio.get_running_loop()

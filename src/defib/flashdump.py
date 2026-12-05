@@ -9,6 +9,10 @@ Flow:
 3. md.b ADDR SZ       → hex dump RAM over serial
 4. Parse hex output   → binary file
 
+When ``sf probe`` finds no SPI NOR, ``nand info`` is tried: the NAND is read
+with ``nand read`` around its bad blocks (which stay 0xFF in the image), so
+the dump keeps flash order.
+
 The md.b output format:
     82000000: ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff    ................
     82000010: 48 69 53 69 6c 69 63 6f 6e 00 00 00 00 00 00 00    HiSilico........
@@ -21,6 +25,7 @@ import logging
 import re
 import time
 import zlib
+from dataclasses import dataclass
 from typing import Callable
 
 from defib.transport.base import Transport, TransportTimeout
@@ -65,6 +70,10 @@ RAM_BASE: dict[str, int] = {
     "hi3516cv608": 0x40000000,
     "hi3516cv610": 0x40000000,
     "hi3516cv613": 0x40000000,
+    # hi3516dv500 is the same die as hi3519dv500; the CV6xx protocol loads
+    # U-Boot at 0x41000000 on both, and neither has a profile to derive it from.
+    "hi3516dv500": 0x40000000,
+    "hi3519dv500": 0x40000000,
 }
 # Offset from RAM base for flash staging area (leaves room for U-Boot)
 RAM_STAGING_OFFSET = 0x2000000  # 32MB into RAM
@@ -448,6 +457,214 @@ async def detect_flash(
     return None
 
 
+NO_UBOOT_CONSOLE = (
+    "Nothing on this port answered like a U-Boot prompt. dump-flash needs "
+    "U-Boot stopped at its console: interrupt autoboot, or, when the board "
+    "boots straight through, load a U-Boot into RAM first with "
+    "'defib burn -c <chip> -b' (it writes nothing to flash)."
+)
+
+
+def at_uboot_prompt(resp: str) -> bool:
+    """Whether a command's answer ended at a U-Boot prompt.
+
+    Silence, a booting kernel's log, or a Linux shell (whose ``# `` would
+    otherwise pass) all mean the commands went somewhere other than U-Boot.
+    """
+    if re.search(r"not found|No such file or directory", resp):
+        return False
+    return "# " in resp[-64:] or resp.rstrip().endswith("#")
+
+
+# SPI and parallel NAND chips come in powers of two; read.raw probes these.
+NAND_SIZES = tuple(1 << n for n in range(24, 34))  # 16 MiB .. 8 GiB
+# Room left under U-Boot's stack ("sp start" in bdinfo) for the stack itself.
+STACK_MARGIN = 0x1000000
+# RAM window when bdinfo says nothing of where U-Boot sits.
+NAND_FALLBACK_WINDOW = 0x2000000
+# `nand read` time budget; SPI NAND with on-die ECC reads several MiB/s.
+NAND_READ_BYTES_PER_SECOND = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class NandFlash:
+    """What ``nand info``, ``nand bad`` and the size probe found."""
+
+    size: int
+    erase_size: int
+    bad_blocks: tuple[int, ...]
+
+
+async def detect_nand(
+    transport: Transport,
+    ram_addr: int,
+    size: int | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> NandFlash | None:
+    """Find a NAND through U-Boot's ``nand`` command, or None if there is none.
+
+    ``nand info`` gives the erase block but not the chip size, so the size is
+    the largest power of two at which ``nand read.raw`` of the last block's
+    first page gets past argument checking: beyond the end U-Boot answers
+    "Offset exceeds device limit" before it reads anything. Whether the read
+    itself then succeeds does not matter (the last blocks may hold the bad
+    block table, and a controller may refuse raw reads). The probe reads at
+    most one page and its OOB into ``ram_addr``. ``size``, when given, skips
+    the probe.
+    """
+    resp = await send_command(transport, "nand info", timeout=5.0, wait_for="# ")
+    m = re.search(r"Device \d+:.*?sector size (\d+) KiB", resp)
+    if not m:
+        return None
+    erase = int(m.group(1)) * 1024
+
+    if size is None:
+        for cand in NAND_SIZES:
+            r = await send_command(
+                transport, f"nand read.raw 0x{ram_addr:x} 0x{cand - erase:x} 1",
+                timeout=5.0, wait_for="# ",
+            )
+            if "exceeds" in r or "bytes read:" not in r:
+                break
+            size = cand
+        if size is None:
+            raise RuntimeError(
+                "Found a NAND, but U-Boot would not tell its size. "
+                "Specify it with --size."
+            )
+
+    resp = await send_command(transport, "nand bad", timeout=30.0, wait_for="# ")
+    bad = sorted({
+        int(b, 16) for b in re.findall(r"(?m)^\s+([0-9a-fA-F]{8,16})\s*$", resp)
+        if int(b, 16) < size
+    })
+    if on_log:
+        on_log(
+            f"NAND: {size // (1024 * 1024)} MiB, {erase // 1024} KiB blocks, "
+            f"{len(bad)} bad"
+            + (": " + ", ".join(f"0x{b:x}" for b in bad) if bad else "")
+        )
+    return NandFlash(size, erase, tuple(bad))
+
+
+async def nand_ram_window(
+    transport: Transport, ram_addr: int, erase_size: int,
+) -> int:
+    """How much NAND can be staged at ``ram_addr`` in one go.
+
+    NOR fits in RAM whole; a NAND may not (512 MiB of it on a 1 GiB board
+    with U-Boot relocated to 0x5ff00000). U-Boot's stack start bounds what
+    is free above the staging address.
+    """
+    resp = await send_command(transport, "bdinfo", timeout=3.0, wait_for="# ")
+    m = (re.search(r"sp start\s*=\s*(0x[0-9a-fA-F]+)", resp)
+         or re.search(r"relocaddr\s*=\s*(0x[0-9a-fA-F]+)", resp))
+    if m:
+        window = int(m.group(1), 16) - STACK_MARGIN - ram_addr
+    else:
+        window = NAND_FALLBACK_WINDOW
+    window -= window % erase_size
+    if window <= 0:
+        raise RuntimeError(
+            f"No room in RAM at 0x{ram_addr:x} below U-Boot for a NAND block"
+        )
+    return window
+
+
+async def stage_nand(
+    transport: Transport,
+    nand: NandFlash,
+    ram_addr: int,
+    offset: int,
+    length: int,
+    on_log: Callable[[str], None] | None = None,
+) -> None:
+    """Read ``length`` bytes of NAND from ``offset`` into RAM, in flash order.
+
+    ``nand read`` skips bad blocks, which would shift everything after one,
+    so each read covers only a run of good blocks and the bad ones are
+    filled with 0xFF. A run that fails (an ECC error) is read again block by
+    block; a block that still fails ends the dump, since what U-Boot left in
+    RAM for it is unknown and a backup must not carry it unmarked.
+    """
+    block = nand.erase_size
+    bad = set(nand.bad_blocks)
+    end = offset + length
+    pos = offset
+    while pos < end:
+        is_bad = pos in bad
+        run_end = pos + block
+        while run_end < end and (run_end in bad) == is_bad:
+            run_end += block
+        run_end = min(run_end, end)
+        n = run_end - pos
+        dst = ram_addr + (pos - offset)
+        if is_bad:
+            await send_command(
+                transport, f"mw.b 0x{dst:x} 0xff 0x{n:x}", timeout=10.0, wait_for="# ",
+            )
+        elif not await _nand_read(transport, dst, pos, n):
+            for b in range(pos, run_end, block):
+                bn = min(block, run_end - b)
+                if not await _nand_read(transport, dst + (b - pos), b, bn):
+                    raise RuntimeError(
+                        f"nand read of the block at 0x{b:x} failed (uncorrectable "
+                        "ECC error?); the dump stops rather than keep unknown bytes"
+                    )
+        pos = run_end
+
+
+async def _nand_read(transport: Transport, dst: int, offset: int, n: int) -> bool:
+    resp = await send_command(
+        transport, f"nand read 0x{dst:x} 0x{offset:x} 0x{n:x}",
+        timeout=30.0 + n / NAND_READ_BYTES_PER_SECOND, wait_for="# ",
+    )
+    return "read: OK" in resp
+
+
+async def probe_flash(
+    transport: Transport,
+    ram_addr: int,
+    flash_size: int | None,
+    on_log: Callable[[str], None] | None = None,
+    boot_log: str = "",
+) -> tuple[int, NandFlash | None]:
+    """Size the flash: SPI NOR through ``sf probe``, else NAND.
+
+    Returns the size to dump and, for NAND, its geometry. NOR boards see
+    exactly the commands they always did; ``nand info`` is sent only after
+    ``sf probe`` came up empty.
+    """
+    probe = ""
+    nor_size = flash_size
+    if nor_size is None:
+        nor_size = await detect_flash(transport, on_log, boot_log=boot_log)
+    if nor_size is not None:
+        # Always run sf probe before sf read — even if we already know the
+        # flash size from boot log. Without sf probe, the SPI flash subsystem
+        # isn't initialized and sf read silently writes nothing to RAM.
+        if on_log:
+            on_log("Initializing SPI flash...")
+        probe = await send_command(transport, "sf probe 0", timeout=5.0, wait_for="# ")
+        if not at_uboot_prompt(probe):
+            raise RuntimeError(NO_UBOOT_CONSOLE)
+        if "error" not in probe.lower() and "fail" not in probe.lower():
+            return nor_size, None
+
+    # A size read off the boot log is a NOR guess (it may be a NAND read
+    # offset such as 0x100000); only a size the caller gave skips the probe.
+    nand = await detect_nand(transport, ram_addr, flash_size, on_log)
+    if nand is not None:
+        return min(flash_size or nand.size, nand.size), nand
+
+    if probe:
+        raise RuntimeError(f"sf probe failed: {probe.strip()}")
+    resp = await send_command(transport, "", timeout=2.0, wait_for="# ")
+    if not at_uboot_prompt(resp):
+        raise RuntimeError(NO_UBOOT_CONSOLE)
+    raise RuntimeError("Could not detect flash size. Specify manually with --size.")
+
+
 async def _detect_crc32(transport: Transport) -> bool:
     """Check if U-Boot has the crc32 command without making backup depend on it."""
     resp = await send_command(transport, "crc32 0 0", timeout=3.0, wait_for="# ")
@@ -572,8 +789,8 @@ async def detect_ram_staging_addr(
     without it (XM's xm720x0200 U-Boot) usually still carry ``soc=`` in the
     env.  When neither answers, refuse rather than guess.
     """
-    resp = await send_command(transport, "bdinfo", timeout=3.0, wait_for="# ")
-    m = re.search(r"(?:->\s*start|memstart)\s*=\s*(0x[0-9a-fA-F]+)", resp)
+    bdinfo = await send_command(transport, "bdinfo", timeout=3.0, wait_for="# ")
+    m = re.search(r"(?:->\s*start|memstart)\s*=\s*(0x[0-9a-fA-F]+)", bdinfo)
     if m:
         ram_base = int(m.group(1), 16)
         if on_log:
@@ -589,6 +806,8 @@ async def detect_ram_staging_addr(
                 on_log(f"SoC from U-Boot env: {m.group(1)}")
             return addr
 
+    if not (at_uboot_prompt(bdinfo) or at_uboot_prompt(resp)):
+        raise RuntimeError(NO_UBOOT_CONSOLE)
     raise RuntimeError(
         "Could not tell where this board's RAM is (no bdinfo, no known soc= "
         "in the U-Boot env). Pass the chip with -c, e.g. -c gk7205v200."
@@ -657,36 +876,37 @@ async def dump_flash(
     if on_log:
         on_log(f"RAM staging address: 0x{ram_addr:08x}")
 
-    # Detect flash size if not provided
-    if flash_size is None:
-        flash_size = await detect_flash(transport, on_log, boot_log=boot_log)
-        if flash_size is None:
-            raise RuntimeError(
-                "Could not detect flash size. Specify manually with --size."
-            )
-
+    flash_size, nand = await probe_flash(
+        transport, ram_addr, flash_size, on_log, boot_log=boot_log,
+    )
     size_mb = flash_size / (1024 * 1024)
 
-    # Always run sf probe before sf read — even if we already know the
-    # flash size from boot log. Without sf probe, the SPI flash subsystem
-    # isn't initialized and sf read silently writes nothing to RAM.
-    if on_log:
-        on_log("Initializing SPI flash...")
-    probe_resp = await send_command(transport, "sf probe 0", timeout=5.0, wait_for="# ")
-    if "error" in probe_resp.lower() or "fail" in probe_resp.lower():
-        raise RuntimeError(f"sf probe failed: {probe_resp.strip()}")
-
-    if on_log:
-        on_log(f"Reading {size_mb:.0f}MB flash into RAM at 0x{ram_addr:08x}...")
-
-    # Read flash into RAM
-    cmd = f"sf read 0x{ram_addr:x} 0x0 0x{flash_size:x}"
-    resp = await send_command(transport, cmd, timeout=SF_READ_TIMEOUT, wait_for="# ")
-
-    if not sf_read_ok(resp):
-        raise RuntimeError(
-            f"sf read failed or timed out. Response: {resp.strip()[-200:]}"
-        )
+    if nand is not None:
+        window = await nand_ram_window(transport, ram_addr, nand.erase_size)
+        if window < flash_size:
+            raise RuntimeError(
+                f"{size_mb:.0f} MiB of NAND does not fit in RAM below U-Boot "
+                f"({window // (1024 * 1024)} MiB free at 0x{ram_addr:08x}). "
+                "Dump it with --tftp, which reads it in parts, or pass a "
+                "smaller --size."
+            )
+        if on_log:
+            on_log(f"Reading {size_mb:.0f}MB NAND into RAM at 0x{ram_addr:08x}...")
+            if flash_size > 0x1000000:
+                on_log(
+                    "md.b over 115200 baud moves about 2 KiB/s, so this takes "
+                    f"~{flash_size / 2400 / 3600:.0f} h; --tftp takes minutes"
+                )
+        await stage_nand(transport, nand, ram_addr, 0, flash_size, on_log)
+    else:
+        if on_log:
+            on_log(f"Reading {size_mb:.0f}MB flash into RAM at 0x{ram_addr:08x}...")
+        cmd = f"sf read 0x{ram_addr:x} 0x0 0x{flash_size:x}"
+        resp = await send_command(transport, cmd, timeout=SF_READ_TIMEOUT, wait_for="# ")
+        if not sf_read_ok(resp):
+            raise RuntimeError(
+                f"sf read failed or timed out. Response: {resp.strip()[-200:]}"
+            )
 
     # Sanity check: read first 16 bytes and verify they look like flash content.
     # Valid SPI NOR flash starts with ARM vectors (0xEA branch opcodes) or
@@ -695,7 +915,9 @@ async def dump_flash(
         transport, f"md.b 0x{ram_addr:x} 10", timeout=5.0, wait_for="# ",
     )
     check_data = parse_md_output(check_resp)
-    if len(check_data) >= 16:
+    # NAND reads were each checked for "read: OK", and an erased or bad
+    # first block is legitimately all 0xFF there.
+    if len(check_data) >= 16 and nand is None:
         # Detect garbage patterns
         unique = len(set(check_data[:16]))
         all_same = unique == 1
@@ -955,7 +1177,7 @@ async def dump_flash_tftp(
     on_log: Callable[[str], None] | None = None,
     boot_log: str = "",
 ) -> int:
-    """Dump the whole SPI flash through U-Boot's ``tftpput`` instead of md.b.
+    """Dump the whole flash through U-Boot's ``tftpput`` instead of md.b.
 
     U-Boot reads the flash into RAM and checksums it there, then uploads the
     RAM copy to a TFTP server defib runs for the purpose; the file is written
@@ -970,6 +1192,9 @@ async def dump_flash_tftp(
     with CONFIG_TFTP_PORT honours (OpenIPC's Xiongmai RAM build is); it lets
     the dump run without root. ``env`` holds further runtime-only settings
     (e.g. ``ethaddr``); nothing is saved.
+
+    A NAND bigger than the RAM free below U-Boot goes up in several uploads,
+    each checked against its own crc32 before the next is read.
     """
     from pathlib import Path
 
@@ -983,32 +1208,16 @@ async def dump_flash_tftp(
     if on_log:
         on_log(f"RAM staging address: 0x{ram_addr:08x}")
 
-    if flash_size is None:
-        flash_size = await detect_flash(transport, on_log, boot_log=boot_log)
-        if flash_size is None:
-            raise RuntimeError("Could not detect flash size. Specify manually with --size.")
-
-    probe = await send_command(transport, "sf probe 0", timeout=5.0, wait_for="# ")
-    if "error" in probe.lower() or "fail" in probe.lower():
-        raise RuntimeError(f"sf probe failed: {probe.strip()}")
-
-    if on_log:
-        on_log(f"Reading {flash_size // 1024} KiB of flash into RAM...")
-    resp = await send_command(
-        transport, f"sf read 0x{ram_addr:x} 0x0 0x{flash_size:x}",
-        timeout=SF_READ_TIMEOUT, wait_for="# ",
+    flash_size, nand = await probe_flash(
+        transport, ram_addr, flash_size, on_log, boot_log=boot_log,
     )
-    if not sf_read_ok(resp):
-        raise RuntimeError(f"sf read failed or timed out. Response: {resp.strip()[-200:]}")
-
-    crc_timeout = max(10.0, flash_size / (1024 * 1024) * 3)
-    device_crc = await _get_device_crc32(transport, ram_addr, flash_size, crc_timeout)
-    if device_crc is None:
-        raise RuntimeError(
-            "U-Boot gave no crc32 of the RAM copy, so an upload could not be checked"
-        )
-    if on_log:
-        on_log(f"Device CRC32 of the RAM copy: {device_crc:08x}")
+    # NOR goes up in one piece. NAND may be bigger than the RAM below
+    # U-Boot, so it goes up in windows, each read, checked and sent alone.
+    window = flash_size
+    if nand is not None:
+        window = min(flash_size, await nand_ram_window(transport, ram_addr, nand.erase_size))
+    parts = [(off, min(window, flash_size - off)) for off in range(0, flash_size, window)]
+    names = [_upload_name() for _ in parts]
 
     settings: dict[str, str] = dict(env or {})
     settings["serverip"] = server_ip
@@ -1016,11 +1225,104 @@ async def dump_flash_tftp(
         settings["ipaddr"] = device_ip
     if tftp_port != 69:
         settings["tftpdstp"] = str(tftp_port)
+
+    # Every 64 KiB: a callback per 1468-byte block floods a terminal.
+    reported = -1
+    part_base = 0
+
+    def upload_progress(_name: str, received: int) -> None:
+        nonlocal reported
+        done = part_base + received
+        step = done >> 16
+        if on_progress and (step != reported or done == flash_size):
+            reported = step
+            on_progress(done, flash_size)
+
+    out = Path(output_path)
+    tmp = out.with_name(out.name + ".part")
+    image_crc = 0
+    server, proto = await start_tftp_server(
+        bind_addr=bind_addr, port=tftp_port,
+        uploads=dict(zip(names, (n for _, n in parts))),
+        on_upload_progress=upload_progress,
+    )
+    try:
+        with open(tmp, "wb") as f:
+            for i, ((off, n), name) in enumerate(zip(parts, names)):
+                part_base = off
+                where = f" (part {i + 1}/{len(parts)})" if len(parts) > 1 else ""
+                if on_log:
+                    on_log(f"Reading {n // 1024} KiB of flash at 0x{off:x} into RAM{where}...")
+                if nand is not None:
+                    await stage_nand(transport, nand, ram_addr, off, n, on_log)
+                else:
+                    resp = await send_command(
+                        transport, f"sf read 0x{ram_addr:x} 0x{off:x} 0x{n:x}",
+                        timeout=SF_READ_TIMEOUT, wait_for="# ",
+                    )
+                    if not sf_read_ok(resp):
+                        raise RuntimeError(
+                            f"sf read failed or timed out. Response: {resp.strip()[-200:]}"
+                        )
+
+                crc_timeout = max(10.0, n / (1024 * 1024) * 3)
+                device_crc = await _get_device_crc32(transport, ram_addr, n, crc_timeout)
+                if device_crc is None:
+                    raise RuntimeError(
+                        "U-Boot gave no crc32 of the RAM copy, so an upload could not be checked"
+                    )
+                if on_log:
+                    on_log(f"Device CRC32 of the RAM copy: {device_crc:08x}")
+
+                if i == 0:
+                    await _set_uboot_env(transport, settings)
+                if on_log:
+                    on_log(f"tftpput to {server_ip}:{tftp_port}...")
+                timeout = TFTPPUT_MIN_TIMEOUT + n / TFTPPUT_BYTES_PER_SECOND
+                data, console = await _tftpput(
+                    transport, proto, name,
+                    f"tftpput 0x{ram_addr:x} 0x{n:x} {name}", timeout,
+                )
+                if data is None:
+                    raise RuntimeError(
+                        "No upload arrived. Check that the board reaches "
+                        f"{server_ip}:{tftp_port} (U-Boot said: {console.strip()[-300:]})"
+                    )
+                if len(data) != n:
+                    raise RuntimeError(f"Upload is {len(data)} bytes, expected {n}")
+                host_crc = zlib.crc32(data) & 0xFFFFFFFF
+                if host_crc != device_crc:
+                    raise RuntimeError(
+                        f"Uploaded image CRC32 {host_crc:08x} differs from "
+                        f"the device's {device_crc:08x}"
+                    )
+                f.write(data)
+                image_crc = zlib.crc32(data, image_crc)
+                # Parts of a 512 MiB NAND must not pile up in host memory.
+                proto.release_upload(name)
+                del data
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        server.close()
+
+    tmp.replace(out)
+    if on_log:
+        what = "every part" if len(parts) > 1 else "the device"
+        on_log(f"CRC32 {image_crc:08x}; each upload matched {what}")
+    return flash_size
+
+
+async def _set_uboot_env(transport: Transport, settings: dict[str, str]) -> None:
+    """setenv each value for this boot only, reading every one back.
+
+    A line typed while U-Boot was still printing can lose characters in the
+    UART FIFO and set something else.
+    """
     from defib.uboot_env import parse_printenv_value
 
     for key, value in settings.items():
-        # Read each one back: a line typed while U-Boot was still printing
-        # can lose characters in the UART FIFO and set something else.
         for _ in range(3):
             await send_command(transport, f"setenv {key} {value}", timeout=3.0, wait_for="# ")
             reply = await send_command(transport, f"printenv {key}", timeout=3.0, wait_for="# ")
@@ -1028,50 +1330,3 @@ async def dump_flash_tftp(
                 break
         else:
             raise RuntimeError(f"Could not set U-Boot {key}={value}")
-
-    # Every 64 KiB: a callback per 1468-byte block floods a terminal.
-    reported = -1
-
-    def upload_progress(_name: str, received: int) -> None:
-        nonlocal reported
-        step = received >> 16
-        if on_progress and (step != reported or received == flash_size):
-            reported = step
-            on_progress(received, flash_size)
-
-    name = _upload_name()
-    server, proto = await start_tftp_server(
-        bind_addr=bind_addr, port=tftp_port,
-        uploads={name: flash_size}, on_upload_progress=upload_progress,
-    )
-    try:
-        if on_log:
-            on_log(f"tftpput to {server_ip}:{tftp_port}...")
-        timeout = TFTPPUT_MIN_TIMEOUT + flash_size / TFTPPUT_BYTES_PER_SECOND
-        data, console = await _tftpput(
-            transport, proto, name,
-            f"tftpput 0x{ram_addr:x} 0x{flash_size:x} {name}", timeout,
-        )
-    finally:
-        server.close()
-
-    if data is None:
-        raise RuntimeError(
-            "No upload arrived. Check that the board reaches "
-            f"{server_ip}:{tftp_port} (U-Boot said: {console.strip()[-300:]})"
-        )
-    if len(data) != flash_size:
-        raise RuntimeError(f"Upload is {len(data)} bytes, expected {flash_size}")
-    host_crc = zlib.crc32(data) & 0xFFFFFFFF
-    if host_crc != device_crc:
-        raise RuntimeError(
-            f"Uploaded image CRC32 {host_crc:08x} differs from the device's {device_crc:08x}"
-        )
-
-    out = Path(output_path)
-    tmp = out.with_name(out.name + ".part")
-    tmp.write_bytes(data)
-    tmp.replace(out)
-    if on_log:
-        on_log(f"CRC32 {host_crc:08x} matches the device")
-    return len(data)
