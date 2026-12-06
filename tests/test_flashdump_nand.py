@@ -44,8 +44,9 @@ class FakeNandUBoot(Transport):
     def __init__(
         self, chip: bytes, bad: set[int] | None = None, *,
         sp_start: int = 0x5FB00000, ecc_fail: set[int] | None = None,
-        raw_ok: bool = True, dead: set[int] | None = None,
+        raw_ok: bool = True, dead: set[int] | None = None, has_sf: bool = True,
     ) -> None:
+        self.has_sf = has_sf  # OpenIPC's NAND builds have no sf command at all
         self.raw_ok = raw_ok
         self.dead = set(dead or ())  # blocks no read gets through
         self.hang_over: int | None = None  # a nand read longer than this never ends
@@ -130,6 +131,8 @@ class FakeNandUBoot(Transport):
         out = ""
         if not argv:
             pass
+        elif argv[0] == "sf" and not self.has_sf:
+            out = "Unknown command 'sf' - try 'help'\r\n"
         elif argv[:2] == ["sf", "probe"]:
             out = "SPI Nor:  Boot Media isn't SPI Nor\r\nFailed to initialize SPI flash at 0:0\r\n"
         elif argv[:2] == ["nand", "info"]:
@@ -506,3 +509,22 @@ async def test_tftpput_is_typed_with_its_echo_checked(tmp_path: Path) -> None:
     assert out.read_bytes() == fake.chip
     puts = [c for c in fake.commands if c.startswith("tftpput")]
     assert len(puts) == 1 and len(puts[0].split()) == 4, puts
+
+
+@pytest.mark.parametrize("tftp", [False, True])
+async def test_a_size_on_a_u_boot_without_sf_still_reads_nand(
+    tmp_path: Path, tftp: bool,
+) -> None:
+    # The reporter's "--size 0x120000" on the NAND build: "Unknown command
+    # 'sf'" was taken for a working sf probe and the dump sent sf read.
+    fake = FakeNandUBoot(_chip(4), {BLOCK}, has_sf=False)
+    out = tmp_path / "boot.bin"
+    if tftp:
+        await dump_flash_tftp(
+            fake, str(out), server_ip="127.0.0.1", tftp_port=_free_udp_port(),
+            bind_addr="127.0.0.1", chip="hi3519dv500", flash_size=3 * BLOCK,
+        )
+    else:
+        await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=3 * BLOCK)
+    assert out.read_bytes() == _expected(fake.chip, {BLOCK})[:3 * BLOCK]
+    assert not any(c.startswith("sf read") for c in fake.commands)

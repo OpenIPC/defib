@@ -706,7 +706,9 @@ async def probe_flash(
         probe = await send_command(transport, "sf probe 0", timeout=5.0, wait_for="# ")
         if not at_uboot_prompt(probe):
             raise RuntimeError(NO_UBOOT_CONSOLE)
-        if "error" not in probe.lower() and "fail" not in probe.lower():
+        # OpenIPC's NAND builds have no sf at all: "Unknown command 'sf'"
+        # is no NOR, not a probe that went through.
+        if not any(w in probe.lower() for w in ("error", "fail", "unknown command")):
             return nor_size, None
 
     # A size read off the boot log is a NOR guess (it may be a NAND read
