@@ -1191,7 +1191,16 @@ async def _tftpput(
             await transport.read(avail, timeout=0.1)
     except Exception:
         pass
-    await transport.write((command + "\r").encode("ascii"))
+    # Typed with every key's echo checked: one key that reached a board as a
+    # backspace ate the space before the file name, and U-Boot ran
+    # "tftpput <addr> <size><name>" (firmware#3101).
+    try:
+        await write_uboot_line_with_echo_verify(transport, command)
+    except TransportTimeout as exc:
+        raise RuntimeError(
+            f"U-Boot did not echo '{command}' back intact ({exc}). If it is still "
+            "busy, power-cycle the board and load U-Boot again before retrying."
+        ) from exc
 
     upload = asyncio.ensure_future(proto.wait_for_upload(name, timeout=timeout))
     console = bytearray()

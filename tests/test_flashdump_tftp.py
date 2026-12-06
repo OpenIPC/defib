@@ -80,14 +80,19 @@ class FakeUBoot(Transport):
         return out
 
     async def write(self, data: bytes) -> None:
+        # U-Boot's line editor echoes each key as it is typed.
         for b in data:
             if b == 0x0D:
                 cmd = self.line.decode()
                 self.line.clear()
-                self.rx += cmd.encode() + b"\r\n"
+                self.rx += b"\r\n"
                 self._run(cmd)
+            elif b == 0x03:
+                self.line.clear()
+                self.rx += b"<INTERRUPT>\r\n" + PROMPT
             else:
                 self.line.append(b)
+                self.rx.append(b)
 
     def _run(self, cmd: str) -> None:
         self.commands.append(cmd)

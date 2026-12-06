@@ -889,6 +889,7 @@ async def _dump_flash_async(
     import json as json_mod
 
     from rich.console import Console
+    from rich.markup import escape
 
     from defib.flashdump import dump_flash, dump_flash_tftp, parse_size
     from defib.transport.serial_platform import create_transport, normalize_port_name
@@ -973,7 +974,10 @@ async def _dump_flash_async(
         if output == "json":
             print(json_mod.dumps({"event": "log", "message": msg}), flush=True)
         else:
-            console.print(f"  {msg}")
+            # Escaped: U-Boot's text, such as "tftpput Address Size
+            # [[hostIPaddr:]filename]", would otherwise lose what Rich
+            # reads as markup.
+            console.print(f"  {escape(msg)}")
 
     try:
         env: dict[str, str] = {}
@@ -1003,7 +1007,7 @@ async def _dump_flash_async(
         if output == "json":
             print(json_mod.dumps({"event": "error", "message": str(e)}))
         else:
-            console.print(f"\n[red]Dump failed:[/red] {e}")
+            console.print(f"\n[red]Dump failed:[/red] {escape(str(e))}")
         raise typer.Exit(1)
     finally:
         await transport.close()
