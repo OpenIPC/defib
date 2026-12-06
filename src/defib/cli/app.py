@@ -946,7 +946,14 @@ async def _dump_flash_async(
         console.print(f"  Port: [cyan]{port}[/cyan]")
         console.print(f"  Output: [cyan]{output_file}[/cyan]")
         if flash_size:
-            console.print(f"  Size: [cyan]{flash_size // (1024*1024)}MB[/cyan]")
+            # 0x120000 is not "1MB": show what will actually be read.
+            if flash_size % (1024 * 1024) == 0:
+                shown = f"{flash_size // (1024 * 1024)}MB"
+            elif flash_size % 1024 == 0:
+                shown = f"{flash_size // 1024} KiB"
+            else:
+                shown = f"{flash_size} bytes"
+            console.print(f"  Size: [cyan]{shown}[/cyan]")
         else:
             console.print("  Size: [cyan]auto-detect[/cyan]")
 
