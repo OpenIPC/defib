@@ -295,3 +295,29 @@ def test_dump_flash_refuses_chainload_for_a_non_xm_chip() -> None:
     result = runner.invoke(app, ["dump-flash", "-c", "hi3516ev300", "--chainload", "x.img"])
     assert result.exit_code == 1
     assert "Xiongmai" in result.output
+
+
+def test_dump_flash_prints_uboot_text_verbatim(monkeypatch) -> None:
+    # Rich read "[hostIPaddr:]" in U-Boot's tftpput usage as markup and
+    # dropped it from the error the reporter of firmware#3101 saw.
+    import defib.flashdump as flashdump
+    import defib.transport.serial_platform as serial_platform
+
+    class Port:
+        async def close(self) -> None:
+            pass
+
+    async def create_transport(*args, **kwargs):
+        return Port()
+
+    async def dump_flash_tftp(*args, on_log, **kwargs):
+        on_log("U-Boot: tftpput Address Size [[hostIPaddr:]filename]")
+        raise RuntimeError("Usage: tftpput Address Size [[hostIPaddr:]filename]")
+
+    monkeypatch.setattr(serial_platform, "create_transport", create_transport)
+    monkeypatch.setattr(flashdump, "dump_flash_tftp", dump_flash_tftp)
+    result = runner.invoke(
+        app, ["dump-flash", "-c", "hi3519dv500", "-p", "/dev/null", "--tftp", "10.0.0.1"],
+    )
+    assert result.exit_code == 1
+    assert result.output.count("[[hostIPaddr:]filename]") == 2, result.output

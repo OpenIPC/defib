@@ -51,6 +51,9 @@ class FakeNandUBoot(Transport):
         self.hang_over: int | None = None  # a nand read longer than this never ends
         self.hung = False
         self.typed_while_busy = 0
+        # Once the typed line reads this, the next key arrives as a backspace
+        # (a byte the UART corrupted), the way the reporter's 'd' did.
+        self.backspace_after: str | None = None
         self.chip = chip
         self.bad = set(bad or ())
         self.ecc_fail = set(ecc_fail or ())  # blocks whose multi-block reads fail
@@ -90,6 +93,11 @@ class FakeNandUBoot(Transport):
             elif b == 0x03:
                 self.line.clear()
                 self.rx += b"<INTERRUPT>\r\n" + PROMPT
+            elif self.line.decode() == self.backspace_after or b in (0x08, 0x7F):
+                self.backspace_after = None
+                if self.line:
+                    self.line.pop()
+                    self.rx += b"\b \b"
             else:
                 self.line.append(b)
                 self.rx.append(b)
@@ -176,7 +184,17 @@ class FakeNandUBoot(Transport):
         elif argv[0] == "printenv":
             out = f"{argv[1]}={self.env[argv[1]]}\r\n" if argv[1] in self.env else ""
         elif argv[0] == "tftpput":
-            a, n = self._ram(int(argv[1], 16)), int(argv[2], 16)
+            try:
+                a, n = self._ram(int(argv[1], 16)), int(argv[2], 16)
+            except (IndexError, ValueError):
+                a = n = -1
+            if a < 0 or len(argv) != 4:
+                out = (
+                    "Invalid address/size\r\ntftpput - TFTP put command\r\n\r\n"
+                    "Usage:\r\ntftpput Address Size [[hostIPaddr:]filename]\r\n"
+                )
+                self.rx += out.encode() + PROMPT
+                return
             self.tasks.append(asyncio.ensure_future(self._put(argv[3], bytes(self.ram[a:a + n]))))
             return
         else:
@@ -472,3 +490,19 @@ async def test_a_read_that_overruns_is_a_timeout_and_nothing_is_typed_after_it(
         await dump_flash(fake, str(tmp_path / "d.bin"), chip="hi3519dv500", flash_size=3 * BLOCK)
     assert fake.commands[-1].startswith("nand read 0x42000000 0x0 ")
     assert fake.typed_while_busy == 0
+
+
+async def test_tftpput_is_typed_with_its_echo_checked(tmp_path: Path) -> None:
+    # Third run: one key of the tftpput line reached U-Boot as a backspace,
+    # which ate the space before the file name, and U-Boot ran
+    # "tftpput 0x42000000 0x8000000efib-dump-...": Invalid address/size.
+    fake = FakeNandUBoot(_chip(3))
+    fake.backspace_after = f"tftpput 0x{RAM:x} 0x{3 * BLOCK:x} "
+    out = tmp_path / "nand.bin"
+    await dump_flash_tftp(
+        fake, str(out), server_ip="127.0.0.1", tftp_port=_free_udp_port(),
+        bind_addr="127.0.0.1", chip="hi3519dv500", flash_size=3 * BLOCK,
+    )
+    assert out.read_bytes() == fake.chip
+    puts = [c for c in fake.commands if c.startswith("tftpput")]
+    assert len(puts) == 1 and len(puts[0].split()) == 4, puts
