@@ -55,6 +55,11 @@ class FakeNandUBoot(Transport):
         # Once the typed line reads this, the next key arrives as a backspace
         # (a byte the UART corrupted), the way the reporter's 'd' did.
         self.backspace_after: str | None = None
+        # md.b output trickles out as over a 115200 baud line. While it
+        # prints, U-Boot's ctrlc() reads each typed key and drops it unless
+        # it is Ctrl-C, which ends the print.
+        self.streaming = False
+        self.printing = bytearray()
         self.chip = chip
         self.bad = set(bad or ())
         self.ecc_fail = set(ecc_fail or ())  # blocks whose multi-block reads fail
@@ -71,6 +76,9 @@ class FakeNandUBoot(Transport):
         return addr - RAM
 
     async def read(self, size: int, timeout: float | None = None) -> bytes:
+        if self.printing:
+            self.rx += self.printing[:512]
+            del self.printing[:512]
         deadline = asyncio.get_running_loop().time() + (timeout or 0)
         while not self.rx:
             if asyncio.get_running_loop().time() >= deadline:
@@ -85,6 +93,12 @@ class FakeNandUBoot(Transport):
         for b in data:
             if self.hung:
                 self.typed_while_busy += 1
+                continue
+            if self.printing:
+                self.typed_while_busy += 1
+                if b == 0x03:
+                    self.printing.clear()
+                    self.rx += b"\r\n" + PROMPT
                 continue
             if b == 0x0D:
                 cmd = self.line.decode()
@@ -175,13 +189,20 @@ class FakeNandUBoot(Transport):
             a, n = self._ram(int(argv[1], 16)), int(argv[2], 16)
             out = f"CRC32 for {argv[1]} ... ==> {zlib.crc32(self.ram[a:a + n]):08x}\r\n"
         elif argv[0] == "md.b":
+            # As U-Boot prints it: hex, then the bytes as text, "# " included.
             a, n = self._ram(int(argv[1], 16)), int(argv[2], 16)
+            rows = [bytes(self.ram[a + i:a + min(i + 16, n)]) for i in range(0, n, 16)]
             out = "".join(
-                f"{RAM + a + i:08x}: "
-                + " ".join(f"{b:02x}" for b in self.ram[a + i:a + min(i + 16, n)])
+                f"{RAM + a + 16 * k:08x}: "
+                + " ".join(f"{b:02x}" for b in row).ljust(47)
+                + "    "
+                + "".join(chr(b) if 0x20 <= b < 0x7F else "." for b in row)
                 + "\r\n"
-                for i in range(0, n, 16)
+                for k, row in enumerate(rows)
             )
+            if self.streaming:
+                self.printing += out.encode() + PROMPT
+                return
         elif argv[0] == "setenv":
             self.env[argv[1]] = " ".join(argv[2:])
         elif argv[0] == "printenv":
@@ -528,3 +549,31 @@ async def test_a_size_on_a_u_boot_without_sf_still_reads_nand(
         await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=3 * BLOCK)
     assert out.read_bytes() == _expected(fake.chip, {BLOCK})[:3 * BLOCK]
     assert not any(c.startswith("sf read") for c in fake.commands)
+
+
+async def test_md_dump_is_not_cut_short_by_a_hash_in_the_data(tmp_path: Path) -> None:
+    # firmware#3101: md.b prints the bytes as text too, and a "# " there was
+    # taken for U-Boot's prompt. The chunk at 0x8000 of the stock boot image
+    # ended early, U-Boot was still printing under the next command, and
+    # every chunk after it came back empty.
+    chip = (b"# " * (2 * BLOCK))[:2 * BLOCK]
+    fake = FakeNandUBoot(chip)
+    fake.streaming = True
+    out = tmp_path / "boot.bin"
+    await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=2 * BLOCK)
+    assert out.read_bytes() == chip
+
+
+async def test_md_read_ignores_lines_of_another_window() -> None:
+    from defib.flashdump import _md_read
+
+    class Stale(FakeNandUBoot):
+        def _run(self, cmd: str) -> None:
+            # Output of an earlier md.b at another address, still arriving.
+            if cmd.startswith("md.b") and not self.commands:
+                self.rx += f"{RAM + 0x2000:08x}: ".encode() + b"00 " * 15 + b"00\r\n"
+            super()._run(cmd)
+
+    fake = Stale(os.urandom(BLOCK))
+    fake.ram[:0x100] = fake.chip[:0x100]
+    assert await _md_read(fake, RAM, 0x100) == fake.chip[:0x100]
