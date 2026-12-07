@@ -577,3 +577,114 @@ async def test_md_read_ignores_lines_of_another_window() -> None:
     fake = Stale(os.urandom(BLOCK))
     fake.ram[:0x100] = fake.chip[:0x100]
     assert await _md_read(fake, RAM, 0x100) == fake.chip[:0x100]
+
+
+async def test_an_unreadable_window_stops_the_dump_and_keeps_what_was_read(
+    tmp_path: Path,
+) -> None:
+    # Qodo on #189: without crc32 nothing checks the image afterwards, so a
+    # window md.b never gives whole must stop the dump, not be zero-filled.
+    class NoCrcHalfAnswers(FakeNandUBoot):
+        broken = True
+
+        def _run(self, cmd: str) -> None:
+            if cmd.startswith("crc32"):
+                self.commands.append(cmd)
+                self.rx += b"Unknown command 'crc32' - try 'help'\r\n" + PROMPT
+                return
+            if self.broken and cmd.startswith(f"md.b 0x{RAM + 0x1000:x} "):
+                cmd = f"md.b 0x{RAM + 0x1000:x} 0x10"  # one row of 256
+            super()._run(cmd)
+
+    fake = NoCrcHalfAnswers(_chip(1))
+    out = tmp_path / "boot.bin"
+    with pytest.raises(RuntimeError, match="never gave a whole copy of 0x1000"):
+        await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=BLOCK)
+    assert out.read_bytes() == fake.chip[:0x1000]
+
+    # The same command again resumes there once md.b answers in full.
+    fake.broken = False
+    await dump_flash(fake, str(out), chip="hi3519dv500", flash_size=BLOCK)
+    assert out.read_bytes() == fake.chip
+
+
+async def test_a_short_last_row_keeps_its_own_bytes() -> None:
+    # Qodo on #189: U-Boot pads a short row so its text lines up; text that
+    # starts with two hex digits ("AB") must not be read as one more byte.
+    from defib.flashdump import _md_read, parse_md_line
+
+    line = "82000000: 41 42" + " " * 42 + "    AB"
+    assert parse_md_line(line) == (0x82000000, b"AB")
+    fake = FakeNandUBoot(_chip(1))
+    fake.ram[0x10:0x12] = b"AB"
+    assert await _md_read(fake, RAM, 0x12) == bytes(fake.ram[:0x12])
+
+
+class Console(Transport):
+    """A console that prints ``noise`` until ``stop_after`` reads, then ``tail``.
+
+    ``prompt_on_enter`` holds the prompt back until an Enter arrives.
+    """
+
+    def __init__(self, stop_after: int | None, tail: bytes, prompt_on_enter: bool = False):
+        self.reads = 0
+        self.stop_after = stop_after
+        self.tail = tail
+        self.prompt_on_enter = prompt_on_enter
+        self.rx = bytearray()
+        self.written = bytearray()
+
+    async def read(self, size: int, timeout: float | None = None) -> bytes:
+        self.reads += 1
+        if self.stop_after is None or self.reads <= self.stop_after:
+            return f"{RAM:08x}: 23 20    # \r\n".encode()
+        if self.tail and not self.prompt_on_enter:
+            self.rx += self.tail
+            self.tail = b""
+        if not self.rx:
+            await asyncio.sleep(timeout or 0)
+            raise TransportTimeout("idle")
+        out = bytes(self.rx)
+        self.rx.clear()
+        return out
+
+    async def write(self, data: bytes) -> None:
+        self.written += data
+        if b"\r" in data and self.prompt_on_enter:
+            self.rx += self.tail
+            self.tail = b""
+
+    async def flush_input(self) -> None:
+        self.rx.clear()
+
+    async def flush_output(self) -> None:
+        pass
+
+    async def bytes_waiting(self) -> int:
+        return len(self.rx)
+
+    async def close(self) -> None:
+        pass
+
+
+async def test_recovery_that_never_reaches_a_prompt_stops_everything() -> None:
+    from defib.flashdump import ConsoleLost, _quiet_console
+
+    con = Console(stop_after=None, tail=b"")
+    with pytest.raises(ConsoleLost, match="power-cycle"):
+        await _quiet_console(con, quiet=0.2, limit=1.0)
+    assert con.written == b"\x03"  # nothing typed into the busy console
+
+
+async def test_recovery_waits_for_the_prompt(tmp_path: Path) -> None:
+    from defib.flashdump import _quiet_console
+
+    # Ctrl-C stops the print and the prompt follows.
+    con = Console(stop_after=5, tail=b"<INTERRUPT>\r\n" + PROMPT)
+    await _quiet_console(con, quiet=0.2, limit=3.0)
+    assert con.written == b"\x03"
+
+    # The prompt went by unseen: an Enter brings a fresh one.
+    con = Console(stop_after=5, tail=b"\r\n" + PROMPT, prompt_on_enter=True)
+    await _quiet_console(con, quiet=0.2, limit=3.0)
+    assert con.written == b"\x03\r"

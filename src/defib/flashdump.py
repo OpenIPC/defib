@@ -91,9 +91,13 @@ SF_READ_TIMEOUT = 120.0
 # The start of an md.b line, which its text column may end with "# ".
 _MD_ADDR_RE = re.compile(r"\s*[0-9a-fA-F]{8}:")
 
+# U-Boot prints " %02x" per byte, then pads a short last row so that its
+# text column lines up: the bytes are single-space separated and end at a
+# blank or the line's end, so "41 42" padded and followed by the text "AB"
+# stays two bytes.
 MD_LINE_RE = re.compile(
     r"^([0-9a-fA-F]{8}):\s+"
-    r"((?:[0-9a-fA-F]{2}[\s]+){0,15}[0-9a-fA-F]{2})"
+    r"((?:[0-9a-fA-F]{2} ){0,15}[0-9a-fA-F]{2})(?=\s|$)"
 )
 
 
@@ -769,26 +773,67 @@ async def _get_device_crc32(
     return None
 
 
+class ConsoleLost(RuntimeError):
+    """U-Boot did not come back to its prompt; typing more would be lost."""
+
+
+def _ends_at_prompt(buf: bytes | bytearray) -> bool:
+    """Whether the last line is a prompt: ends in "#" and is no md line.
+
+    An md.b line may end in "# " from its text column; it starts with its
+    address, a prompt does not.
+    """
+    lines = bytes(buf[-160:]).decode("ascii", errors="replace").splitlines()
+    last = next((ln for ln in reversed(lines) if ln.strip()), "")
+    return last.rstrip().endswith("#") and not _MD_ADDR_RE.match(last)
+
+
 async def _quiet_console(
     transport: Transport, quiet: float = 0.5, limit: float = 10.0,
 ) -> None:
-    """Stop what U-Boot is printing (Ctrl-C) and wait until it goes quiet.
+    """Stop what U-Boot is printing (Ctrl-C) and get its prompt back.
 
     U-Boot's md checks for Ctrl-C after every line, so an md.b whose answer
     was cut short stops here instead of running on under the next command.
+    Returns once the console has gone quiet at a prompt; an Enter is sent
+    if it went quiet without one. Raises ConsoleLost when no prompt comes
+    back within ``limit``: anything typed next would land in a busy console.
     """
     await transport.write(b"\x03")
+    buf = bytearray()
     last = time.monotonic()
     end = last + limit
+    poked = False
     while time.monotonic() < end:
         try:
             data = await transport.read(4096, timeout=0.1)
         except TransportTimeout:
             data = b""
         if data:
+            buf.extend(data)
             last = time.monotonic()
-        elif time.monotonic() - last >= quiet:
+            continue
+        if time.monotonic() - last < quiet:
+            continue
+        if _ends_at_prompt(buf):
             return
+        if not poked:
+            # Quiet but no prompt seen (it may have come before the read
+            # began): an empty line brings a fresh one.
+            poked = True
+            await transport.write(b"\r")
+            last = time.monotonic()
+    raise ConsoleLost(
+        f"U-Boot did not return to its prompt within {limit:.0f} s after Ctrl-C; "
+        "power-cycle the board, load U-Boot again, and rerun the same command "
+        "to resume."
+    )
+
+
+_RESUME_HINT = (
+    "What was read so far is kept: power-cycle the board, load U-Boot again "
+    "and rerun the same command to resume from there."
+)
 
 
 async def _md_read(
@@ -821,11 +866,7 @@ async def _md_read(
         if not data:
             continue
         buf.extend(data)
-        # Done at a prompt: a last line ending in "# " that is not an md
-        # line (one starting "xxxxxxxx:" may end in "# " from its text).
-        lines = buf[-160:].decode("ascii", errors="replace").splitlines()
-        last = next((ln for ln in reversed(lines) if ln.strip()), "")
-        if last.rstrip().endswith("#") and not _MD_ADDR_RE.match(last):
+        if _ends_at_prompt(buf):
             done = True
             break
     if not done:
@@ -1132,6 +1173,9 @@ async def dump_flash(
             for attempt in range(max_retries + 1):
                 try:
                     chunk_data = await _md_read(transport, addr, remaining)
+                except ConsoleLost:
+                    f.truncate(offset)
+                    raise
                 except Exception as exc:
                     # Transport error (serial disconnect, timeout, etc.)
                     retries_total += 1
@@ -1146,10 +1190,11 @@ async def dump_flash(
                         except Exception:
                             pass
                         continue
-                    if on_log:
-                        on_log(f"Transport error at 0x{offset:x} after {max_retries} retries: {exc}")
-                    chunk_data = b"\x00" * remaining
-                    break
+                    f.truncate(offset)
+                    raise RuntimeError(
+                        f"Could not read 0x{offset:x} after {max_retries} retries ({exc}). "
+                        f"{_RESUME_HINT}"
+                    ) from exc
 
                 if len(chunk_data) == 0:
                     retries_total += 1
@@ -1157,10 +1202,11 @@ async def dump_flash(
                         if on_log:
                             on_log(f"Retry {attempt + 1}: no data at 0x{offset:x}")
                         continue
-                    if on_log:
-                        on_log(f"Warning: no data at offset 0x{offset:x}, writing zeros")
-                    chunk_data = b"\x00" * remaining
-                    break
+                    f.truncate(offset)
+                    raise RuntimeError(
+                        f"md.b never gave a whole copy of 0x{offset:x} "
+                        f"(0x{remaining:x} bytes) in {max_retries + 1} tries. {_RESUME_HINT}"
+                    )
 
                 # CRC32 verification if available
                 if has_crc32 and len(chunk_data) == remaining:
