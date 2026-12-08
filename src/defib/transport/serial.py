@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 
 import serial
 import serial.tools.list_ports
@@ -66,23 +67,46 @@ class SerialTransport(Transport):
 
         return transport
 
+    _READ_POLL = 0.002
+
+    def _read_until(self, size: int, deadline: float | None) -> bytes:
+        """pyserial's read(size) under a timeout, without setting one.
+
+        Waits for ``size`` bytes or the deadline and returns what came, as
+        ``port.read`` does with ``port.timeout`` set, but it only takes
+        bytes the driver already holds. Assigning ``port.timeout``
+        reconfigures the port, and on Windows that is a full
+        SetCommTimeouts + SetCommState even for an unchanged value:
+        setting and restoring it around every read did that about 20 times
+        a second while U-Boot streamed an md.b dump (firmware#3101). The
+        port's own timeout stays as opened (None), which the agent's
+        direct reads rely on.
+        """
+        buf = bytearray()
+        while len(buf) < size:
+            waiting = int(self._port.in_waiting)
+            if waiting:
+                buf += self._port.read(min(waiting, size - len(buf)))
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            time.sleep(self._READ_POLL)
+        return bytes(buf)
+
     async def read(self, size: int, timeout: float | None = None) -> bytes:
-        old_timeout = self._port.timeout
+        deadline = time.monotonic() + timeout if timeout is not None else None
         try:
-            self._port.timeout = timeout
             coro = asyncio.get_event_loop().run_in_executor(
-                None, self._port.read, size
+                None, self._read_until, size, deadline
             )
-            # Guard against pyserial blocking despite the timeout
+            # Guard against the worker outliving its deadline
             guard = timeout * 2 + 1.0 if timeout is not None else None
             data = await asyncio.wait_for(coro, timeout=guard)
             if not data and timeout is not None:
                 raise TransportTimeout(f"Read timeout ({timeout}s)")
-            return bytes(data)
+            return data
         except asyncio.TimeoutError:
             raise TransportTimeout(f"Read timeout ({timeout}s, asyncio guard)")
-        finally:
-            self._port.timeout = old_timeout
 
     async def write(self, data: bytes) -> None:
         # Pyserial honours write_timeout inside Serial.write(), so the worker
