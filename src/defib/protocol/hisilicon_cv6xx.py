@@ -60,12 +60,32 @@ DDR_TRAINING_TIMEOUT = 10.0  # seconds
 
 # What the SPL prints over UART while it brings up DDR from the uploaded table
 # (#148). It names the table first, and once the controller has trained it
-# prints the size; a table it will not use -- one built for another chip --
-# it calls incorrect, and it then trains from the boot table in flash and
-# starts the U-Boot there, so nothing will take the upload that follows.
+# prints the size. A table built for another chip SKU it calls incorrect (see
+# SVB_TYPE_SKUS), and it then trains from the boot table in flash and starts
+# the U-Boot there, so nothing will take the upload that follows.
 SPL_TABLE_HEADER = "boot table file name"
 SPL_DDR_TRAINED = "DDR size"
 SPL_TABLE_REJECTED = "The table is incorrect"
+
+# "The table is incorrect" is the GSL's SVB check, not a DDR check (Hi3516CV610
+# SDK V1.0.2.0, gsl/boot/svb.c check_svb_version_id(), constants in
+# gsl/include/svb.h). The DDR table writes a product type into bits [5:2] of
+# SYSCTRL 0x11020134; the GSL compares it with the chip's OTP version ID
+# (0x101E010C) and refuses any pair not listed here. The K662C6S factory GSL in
+# the 20s/20g images makes the same check. Every published table carries the
+# write as one register entry, (0x11020134, type, ...), at table offset 760.
+# The map is the cv608/cv610 GSL's: Hi3519DV500 tables write that register
+# too, with another meaning, so only a table whose header names one of these
+# chips (the .xlsm file name, at table offset 56) is read this way.
+SVB_TYPE_REG = 0x11020134
+SVB_TABLE_NAME_OFFSET = 56
+SVB_TABLE_CHIPS = (b"Hi3516CV608-", b"Hi3516CV610-")
+SVB_TYPE_SKUS = {
+    1: "Hi3516CV610 10B (OTP ID 0x240101)",
+    2: "Hi3516CV610 20B/20S/20G (OTP ID 0x240103-0x240105)",
+    3: "Hi3516CV610 00B/00S/00G (OTP ID 0x240106-0x240108)",
+    4: "Hi3516CV608 (OTP ID 0x240180)",
+}
 
 # Bounds for parse_cv6xx_boot(), from the composite images OpenIPC publishes.
 # Two image-tool layouts are known: hi3516cv608/cv610 put the GSL header at
@@ -313,8 +333,8 @@ def wrap_cv6xx_payload(header_source: bytes, payload: bytes) -> bytes:
     return bytes(header) + payload
 
 
-def build_ddr_table(parts: CV6xxBootParts, board_id: int = 0) -> bytes:
-    """Build the DDR initialization table for a specific board ID."""
+def _selected_table(parts: CV6xxBootParts, board_id: int) -> bytes:
+    """The DDR table the board map selects for a board ID."""
     mapping = parts.board_mapping
     mapped_index = board_id if board_id < len(mapping) else 0
     mapped_index = mapping[mapped_index]
@@ -322,13 +342,32 @@ def build_ddr_table(parts: CV6xxBootParts, board_id: int = 0) -> bytes:
     if mapped_index >= parts.table_count:
         mapped_index = 0
 
-    ddr_buf = bytearray()
-    # Preserve the REE key and DDR image headers, then append the selected table.
-    ddr_buf.extend(parts.file_data[parts.gsl_size:parts.first_table_offset])
     table_offset = parts.first_table_offset + (mapped_index * parts.table_size)
-    ddr_buf.extend(parts.file_data[table_offset:table_offset + parts.table_size])
+    return parts.file_data[table_offset:table_offset + parts.table_size]
 
-    return bytes(ddr_buf)
+
+def build_ddr_table(parts: CV6xxBootParts, board_id: int = 0) -> bytes:
+    """Build the DDR initialization table for a specific board ID."""
+    # Preserve the REE key and DDR image headers, then append the selected table.
+    return (
+        parts.file_data[parts.gsl_size:parts.first_table_offset]
+        + _selected_table(parts, board_id)
+    )
+
+
+def table_svb_type(parts: CV6xxBootParts, board_id: int = 0) -> int | None:
+    """The SVB product type the selected DDR table writes, if it carries one.
+
+    The value is a key of SVB_TYPE_SKUS: the chip SKUs the GSL will accept the
+    table on."""
+    table = _selected_table(parts, board_id)
+    if not table[SVB_TABLE_NAME_OFFSET:].startswith(SVB_TABLE_CHIPS):
+        return None
+    for offset in range(0, len(table) - 7, 4):
+        address, value = struct.unpack_from("<2I", table, offset)
+        if address == SVB_TYPE_REG and value in SVB_TYPE_SKUS:
+            return int(value)
+    return None
 
 
 @register
@@ -649,16 +688,28 @@ class HiSiliconCV6xx(BootProtocol):
         # known to narrate -- so a training that printed nothing goes on to
         # the U-Boot upload exactly as before.
         if SPL_TABLE_REJECTED in spl_text:
-            # Not retryable: the SPL checks the table against the chip, so
-            # the same image is refused the same way after any power cycle.
+            # Not retryable: the SPL checks the table against the chip's
+            # OTP, so the same image is refused the same way after any power
+            # cycle.
+            svb_type = table_svb_type(parts, board_id)
+            if svb_type is None:
+                verdict = "this boot image is for another chip or variant."
+            else:
+                verdict = (
+                    f"its chip-SKU check found that the table is for "
+                    f"{SVB_TYPE_SKUS[svb_type]}, and this chip's OTP ID is "
+                    f"not one of those. Pick the -c variant that matches the "
+                    f"SoC marking; if none does, the boot table in the "
+                    f"board's own flash (its first 256 KB) carries the right "
+                    f"one."
+                )
             return RecoveryResult(
                 success=False, stages_completed=stages, retryable=False,
                 error=(
                     "The SPL rejected the DDR table (\"The table is "
-                    "incorrect\"): this boot image is for another chip or "
-                    "variant. The SPL fell back to the boot table in flash "
-                    "and starts the U-Boot there, so it will not take an "
-                    "upload."
+                    f"incorrect\"): {verdict} The SPL fell back to the boot "
+                    "table in flash and starts the U-Boot there, so it will "
+                    "not take an upload."
                 ),
             )
         if SPL_TABLE_HEADER in spl_text and SPL_DDR_TRAINED not in spl_text:
