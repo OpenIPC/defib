@@ -66,10 +66,23 @@ class SerialTransport(Transport):
 
         return transport
 
+    def _set_timeouts(self, read: float | None, write: float | None) -> None:
+        """Give pyserial these timeouts, touching only the ones that differ.
+
+        Every assignment reconfigures the port, and on Windows that is a
+        full SetCommTimeouts + SetCommState even for an unchanged value.
+        Setting and restoring around each call did that about 20 times a
+        second while U-Boot streamed an md.b dump (firmware#3101), so the
+        timeouts are now left as the last call set them.
+        """
+        if self._port.timeout != read:
+            self._port.timeout = read
+        if self._port.write_timeout != write:
+            self._port.write_timeout = write
+
     async def read(self, size: int, timeout: float | None = None) -> bytes:
-        old_timeout = self._port.timeout
+        self._set_timeouts(timeout, self._port.write_timeout)
         try:
-            self._port.timeout = timeout
             coro = asyncio.get_event_loop().run_in_executor(
                 None, self._port.read, size
             )
@@ -81,8 +94,6 @@ class SerialTransport(Transport):
             return bytes(data)
         except asyncio.TimeoutError:
             raise TransportTimeout(f"Read timeout ({timeout}s, asyncio guard)")
-        finally:
-            self._port.timeout = old_timeout
 
     async def write(self, data: bytes) -> None:
         # Pyserial honours write_timeout inside Serial.write(), so the worker
@@ -92,8 +103,7 @@ class SerialTransport(Transport):
         # 5s ceiling: a 1KB write at 115200 baud is ~89ms; >5s means the
         # kernel TX buffer isn't draining (USB-serial hung, flow control,
         # cable unplugged).
-        old_wt = self._port.write_timeout
-        self._port.write_timeout = 5.0
+        self._set_timeouts(self._port.timeout, 5.0)
         try:
             await asyncio.get_event_loop().run_in_executor(
                 None, self._port.write, data
@@ -102,8 +112,6 @@ class SerialTransport(Transport):
             raise TransportTimeout(
                 f"Write timeout (5.0s, {len(data)} bytes)"
             ) from exc
-        finally:
-            self._port.write_timeout = old_wt
 
     async def flush_input(self) -> None:
         self._port.reset_input_buffer()

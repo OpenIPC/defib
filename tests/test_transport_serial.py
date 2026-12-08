@@ -37,3 +37,56 @@ async def test_flush_output_times_out_without_purging_tx_queue() -> None:
 
     port.reset_output_buffer.assert_not_called()
     port.flush.assert_not_called()
+
+
+class _CountingPort:
+    """A pyserial stand-in counting timeout assignments: each is a port
+    reconfiguration, a full SetCommState on Windows."""
+
+    def __init__(self) -> None:
+        self._timeout: float | None = None
+        self._write_timeout: float | None = None
+        self.reconfigures = 0
+
+    @property
+    def timeout(self) -> float | None:
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        self._timeout = value
+        self.reconfigures += 1
+
+    @property
+    def write_timeout(self) -> float | None:
+        return self._write_timeout
+
+    @write_timeout.setter
+    def write_timeout(self, value: float | None) -> None:
+        self._write_timeout = value
+        self.reconfigures += 1
+
+    def read(self, size: int) -> bytes:
+        return b"x"
+
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+
+@pytest.mark.asyncio
+async def test_repeated_calls_do_not_reconfigure_the_port() -> None:
+    """firmware#3101: set-and-restore reconfigured a Windows port twice per
+    read while U-Boot was streaming an md.b dump."""
+    port = _CountingPort()
+    transport = SerialTransport(port)  # type: ignore[arg-type]
+
+    for _ in range(10):
+        assert await transport.read(4096, timeout=0.1) == b"x"
+        await transport.write(b"\x03")
+    assert port.reconfigures == 2  # once for each timeout, the first time
+    assert port.timeout == 0.1
+    assert port.write_timeout == 5.0
+
+    await transport.read(1, timeout=None)
+    assert port.timeout is None
+    assert port.reconfigures == 3

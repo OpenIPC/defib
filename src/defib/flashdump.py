@@ -789,42 +789,37 @@ def _ends_at_prompt(buf: bytes | bytearray) -> bool:
 
 
 async def _quiet_console(
-    transport: Transport, quiet: float = 0.5, limit: float = 10.0,
+    transport: Transport, quiet: float = 0.5, limit: float = 30.0, every: float = 2.0,
 ) -> None:
     """Stop what U-Boot is printing (Ctrl-C) and get its prompt back.
 
     U-Boot's md checks for Ctrl-C after every line, so an md.b whose answer
     was cut short stops here instead of running on under the next command.
-    Returns once the console has gone quiet at a prompt; an Enter is sent
-    if it went quiet without one. Raises ConsoleLost when no prompt comes
-    back within ``limit``: anything typed next would land in a busy console.
+    Ctrl-C is sent again every ``every`` seconds until the console has gone
+    quiet at a prompt: at an idle prompt, or over a half-typed line, it only
+    prints "<INTERRUPT>" and a fresh prompt, so a repeat is harmless, and a
+    key lost on a marginal line gets another chance (firmware#3101 lost the
+    one Ctrl-C and Enter it used to get). Nothing but Ctrl-C is typed: an
+    empty Enter would rerun the last md.b. Raises ConsoleLost when no
+    prompt comes back within ``limit``.
     """
-    await transport.write(b"\x03")
     buf = bytearray()
-    last = time.monotonic()
-    end = last + limit
-    poked = False
+    end = time.monotonic() + limit
     while time.monotonic() < end:
-        try:
-            data = await transport.read(4096, timeout=0.1)
-        except TransportTimeout:
-            data = b""
-        if data:
-            buf.extend(data)
-            last = time.monotonic()
-            continue
-        if time.monotonic() - last < quiet:
-            continue
-        if _ends_at_prompt(buf):
-            return
-        if not poked:
-            # Quiet but no prompt seen (it may have come before the read
-            # began): an empty line brings a fresh one.
-            poked = True
-            await transport.write(b"\r")
-            last = time.monotonic()
+        await transport.write(b"\x03")
+        sent = last = time.monotonic()
+        while time.monotonic() - sent < every and time.monotonic() < end:
+            try:
+                data = await transport.read(4096, timeout=0.1)
+            except TransportTimeout:
+                data = b""
+            if data:
+                buf.extend(data)
+                last = time.monotonic()
+            elif time.monotonic() - last >= quiet and _ends_at_prompt(buf):
+                return
     raise ConsoleLost(
-        f"U-Boot did not return to its prompt within {limit:.0f} s after Ctrl-C; "
+        f"U-Boot did not return to its prompt within {limit:.0f} s of Ctrl-C; "
         "power-cycle the board, load U-Boot again, and rerun the same command "
         "to resume."
     )
