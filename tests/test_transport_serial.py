@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import MagicMock, PropertyMock
 
 import pytest
@@ -41,12 +42,26 @@ async def test_flush_output_times_out_without_purging_tx_queue() -> None:
 
 class _CountingPort:
     """A pyserial stand-in counting timeout assignments: each is a port
-    reconfiguration, a full SetCommState on Windows."""
+    reconfiguration, a full SetCommState on Windows. ``feed`` lists
+    (seconds from now, bytes) arrivals."""
 
-    def __init__(self) -> None:
+    def __init__(self, feed: list[tuple[float, bytes]] | None = None) -> None:
         self._timeout: float | None = None
         self._write_timeout: float | None = None
         self.reconfigures = 0
+        now = time.monotonic()
+        self.feed = [(now + at, data) for at, data in feed or []]
+        self.rx = bytearray()
+
+    def _arrive(self) -> None:
+        now = time.monotonic()
+        while self.feed and self.feed[0][0] <= now:
+            self.rx += self.feed.pop(0)[1]
+
+    @property
+    def in_waiting(self) -> int:
+        self._arrive()
+        return len(self.rx)
 
     @property
     def timeout(self) -> float | None:
@@ -67,26 +82,38 @@ class _CountingPort:
         self.reconfigures += 1
 
     def read(self, size: int) -> bytes:
-        return b"x"
+        assert size <= len(self.rx), "read past what the driver holds would block"
+        out = bytes(self.rx[:size])
+        del self.rx[:size]
+        return out
 
     def write(self, data: bytes) -> int:
         return len(data)
 
 
 @pytest.mark.asyncio
-async def test_repeated_calls_do_not_reconfigure_the_port() -> None:
-    """firmware#3101: set-and-restore reconfigured a Windows port twice per
-    read while U-Boot was streaming an md.b dump."""
-    port = _CountingPort()
+async def test_reads_leave_the_port_settings_alone() -> None:
+    """firmware#3101: setting and restoring the timeout reconfigured a
+    Windows port twice per read while U-Boot streamed an md.b dump. The
+    agent's direct reads also rely on the port's timeout staying None."""
+    port = _CountingPort([(0.0, b"abc"), (0.05, b"def")])
     transport = SerialTransport(port)  # type: ignore[arg-type]
 
-    for _ in range(10):
-        assert await transport.read(4096, timeout=0.1) == b"x"
-        await transport.write(b"\x03")
-    assert port.reconfigures == 2  # once for each timeout, the first time
-    assert port.timeout == 0.1
-    assert port.write_timeout == 5.0
-
-    await transport.read(1, timeout=None)
+    # Up to size or the timeout, like pyserial's read with a timeout set.
+    assert await transport.read(4096, timeout=0.2) == b"abcdef"
+    port.feed = [(time.monotonic(), b"0123456789")]
+    assert await transport.read(4, timeout=0.2) == b"0123"
+    assert await transport.read(4096, timeout=0) == b"456789"
+    with pytest.raises(TransportTimeout):
+        await transport.read(1, timeout=0.05)
+    assert port.reconfigures == 0
     assert port.timeout is None
-    assert port.reconfigures == 3
+
+
+@pytest.mark.asyncio
+async def test_write_restores_the_ports_write_timeout() -> None:
+    """send_packet writes to the raw port: it must not inherit 5 s."""
+    port = _CountingPort()
+    transport = SerialTransport(port)  # type: ignore[arg-type]
+    await transport.write(b"\x03")
+    assert port.write_timeout is None

@@ -8,6 +8,7 @@ read that spans one would shift the image and the tests would see it.
 from __future__ import annotations
 
 import asyncio
+import time
 import os
 import zlib
 from pathlib import Path
@@ -697,3 +698,38 @@ async def test_recovery_sends_ctrl_c_again_when_one_is_lost() -> None:
     con = Console(stop_after=0, tail=b"<INTERRUPT>\r\n" + PROMPT, ctrlc_lost=2)
     await _quiet_console(con, quiet=0.1, limit=5.0, every=0.3)
     assert con.written == b"\x03\x03\x03"
+
+
+class SlowPromptConsole(Console):
+    """Answers each Ctrl-C with a prompt, ``delay`` seconds later."""
+
+    def __init__(self, delay: float):
+        super().__init__(stop_after=0, tail=b"")
+        self.delay = delay
+        self.due: list[float] = []
+
+    async def read(self, size: int, timeout: float | None = None) -> bytes:
+        # Like a real read: back as soon as the answer is there.
+        wait = timeout or 0
+        if self.due:
+            wait = min(wait, max(0.0, self.due[0] - time.monotonic()))
+        await asyncio.sleep(wait)
+        if self.due and self.due[0] <= time.monotonic():
+            self.due.pop(0)
+            return b"<INTERRUPT>\r\n" + PROMPT
+        raise TransportTimeout("idle")
+
+    async def write(self, data: bytes) -> None:
+        self.written += data
+        if b"\x03" in data:
+            self.due.append(time.monotonic() + self.delay)
+
+
+async def test_a_slow_prompt_is_waited_out_not_interrupted() -> None:
+    """A prompt that comes just before the next Ctrl-C is due still counts:
+    another Ctrl-C would restart the quiet spell every time."""
+    from defib.flashdump import _quiet_console
+
+    con = SlowPromptConsole(delay=0.25)
+    await _quiet_console(con, quiet=0.2, limit=3.0, every=0.3)
+    assert con.written == b"\x03"

@@ -804,20 +804,24 @@ async def _quiet_console(
     prompt comes back within ``limit``.
     """
     buf = bytearray()
-    end = time.monotonic() + limit
+    now = time.monotonic()
+    end = now + limit
+    next_ctrlc = last = now
     while time.monotonic() < end:
-        await transport.write(b"\x03")
-        sent = last = time.monotonic()
-        while time.monotonic() - sent < every and time.monotonic() < end:
-            try:
-                data = await transport.read(4096, timeout=0.1)
-            except TransportTimeout:
-                data = b""
-            if data:
-                buf.extend(data)
-                last = time.monotonic()
-            elif time.monotonic() - last >= quiet and _ends_at_prompt(buf):
-                return
+        # A prompt waiting out its quiet spell gets no Ctrl-C on top: a
+        # slow answer to the last one is still an answer.
+        if time.monotonic() >= next_ctrlc and not _ends_at_prompt(buf):
+            await transport.write(b"\x03")
+            next_ctrlc = time.monotonic() + every
+        try:
+            data = await transport.read(4096, timeout=0.1)
+        except TransportTimeout:
+            data = b""
+        if data:
+            buf.extend(data)
+            last = time.monotonic()
+        elif time.monotonic() - last >= quiet and _ends_at_prompt(buf):
+            return
     raise ConsoleLost(
         f"U-Boot did not return to its prompt within {limit:.0f} s of Ctrl-C; "
         "power-cycle the board, load U-Boot again, and rerun the same command "
