@@ -114,7 +114,7 @@ class FakeUBoot(Transport):
         elif argv[0] == "tftpput" and self.has_tftpput:
             data = self.ram[int(argv[1], 16)][: int(argv[2], 16)]
             if self.corrupt_upload:
-                data = b"\x00" + data[1:]
+                data = bytes([data[0] ^ 0xFF]) + data[1:]  # always a change
             self.tasks.append(asyncio.ensure_future(self._put(argv[3], data)))
             return
         else:
