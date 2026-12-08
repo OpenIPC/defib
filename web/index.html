@@ -391,23 +391,50 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // ============================================================
 // Protocol: Standard HiSilicon
 // ============================================================
+// Hint left by the last sendFrameWithRetry() failure. fail() prefers it to
+// its generic per-stage hint, which would otherwise hide why the frame failed.
+let frameFailureHint = null;
+
+// Collect the reply to one frame: everything up to and including an ACK,
+// or whatever arrived before the timeout.
+async function readFrameReply(timeoutMs) {
+  const reply = [];
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const b = await serialRead(1, deadline - Date.now());
+      reply.push(b[0]);
+      if (b[0] === FRAME_ACK) break;
+    } catch (e) { break; /* timeout */ }
+  }
+  return reply;
+}
+
 async function sendFrameWithRetry(data, retries, timeoutMs) {
-  let sawNak = false;
+  const seen = { nak: 0, text: 0, noise: 0, silent: 0 };
+  let lastReply = [];
+  frameFailureHint = null;
   for (let i = 0; i < retries; i++) {
     serialFlush();
     await serialWrite(data);
-    try {
-      const ack = await serialRead(1, timeoutMs);
-      if (ack[0] === 0xaa) return true;
-      if (ack[0] === 0x55) {
-        sawNak = true;
-        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
-      }
-    } catch (e) { /* timeout, retry */ }
+    const reply = await readFrameReply(timeoutMs);
+    const kind = classifyFrameReply(reply);
+    if (kind === 'ack') return true;
+    seen[kind]++;
+    if (reply.length) lastReply = reply;
+    if (kind === 'nak') setRecoveryHint(nakHint(data), 'error');
+    else if (kind === 'text') setRecoveryHint(FRAME_TEXT_HINT, 'error');
   }
-  setRecoveryHint(sawNak
-    ? 'Device kept rejecting frames (NAK). Check the image variant.'
-    : 'No ACK from the device. Check the cable and retry recovery.', 'error');
+  const tally = Object.entries(seen).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`);
+  const last = lastReply.length
+    ? `; last reply ${bytesToHex(lastReply.slice(0, 16))}` +
+      ` "${String.fromCharCode(...lastReply.slice(0, 16)).replace(/[^\x20-\x7e]/g, '.')}"`
+    : '';
+  log(`${frameKind(data)} not ACKed after ${retries} tries (${tally.join(', ')})${last}`, 'warn');
+  frameFailureHint = seen.text ? FRAME_TEXT_HINT
+    : seen.nak ? nakHint(data)
+    : 'No ACK from the device. Check the cable and retry recovery.';
+  setRecoveryHint(frameFailureHint, 'error');
   return false;
 }
 
@@ -499,7 +526,7 @@ async function sendFrmWaitAck(data, timeoutMs = 4000) {
   let sawNak = false;
   const start = Date.now();
   const failedHint = () => setRecoveryHint(sawNak
-    ? 'Device kept rejecting frames (NAK). Check the image variant.'
+    ? nakHint(data)
     : 'No ACK from the device. Check the cable and retry recovery.', 'error');
   while (Date.now() - start < timeoutMs && retries < 10) {
     try {
@@ -507,7 +534,7 @@ async function sendFrmWaitAck(data, timeoutMs = 4000) {
       if (r[0] === 0xaa) return true;
       if (r[0] === 0x55) {
         sawNak = true;
-        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
+        setRecoveryHint(nakHint(data), 'error');
         await serialWrite(data);
         retries++;
         continue;
@@ -1177,7 +1204,8 @@ function fail(msg, hint) {
     el.classList.add('error');
   });
   setConnectPhase('error');
-  setRecoveryHint(hint || failHintFor(msg), 'error');
+  setRecoveryHint(hint || frameFailureHint || failHintFor(msg), 'error');
+  frameFailureHint = null;
   return false;
 }
 
