@@ -391,24 +391,86 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // ============================================================
 // Protocol: Standard HiSilicon
 // ============================================================
-async function sendFrameWithRetry(data, retries, timeoutMs) {
-  let sawNak = false;
+// Hint left by the last frame that failed, from either sender. fail()
+// prefers it to its generic per-stage hint, which would otherwise hide why the
+// frame failed; each sender clears it when it starts and fail() consumes it.
+let frameFailureHint = null;
+
+// A reply is over once the line has been quiet this long; a console that
+// keeps talking is cut off after REPLY_DRAIN_MAX_MS.
+const REPLY_QUIET_MS = 15;
+const REPLY_DRAIN_MAX_MS = 250;
+
+// Read on after the bytes already in `reply` until an ACK or a quiet line, so
+// a console banner split across reads ("U", then "-Boot ...") is classified
+// whole instead of its "U" passing for a NAK.
+async function drainReply(reply) {
+  const stop = Date.now() + REPLY_DRAIN_MAX_MS;
+  while (reply[reply.length - 1] !== FRAME_ACK && Date.now() < stop) {
+    try {
+      const b = await serialRead(1, Math.min(REPLY_QUIET_MS, stop - Date.now()));
+      reply.push(b[0]);
+    } catch (e) { break; /* quiet */ }
+  }
+  return reply;
+}
+
+// The reply to one frame: everything up to an ACK, or whatever arrived within
+// timeoutMs together with anything still arriving at that point.
+async function readFrameReply(timeoutMs) {
+  const reply = [];
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const b = await serialRead(1, deadline - Date.now());
+      reply.push(b[0]);
+      if (b[0] === FRAME_ACK) return reply;
+    } catch (e) { break; /* timeout */ }
+  }
+  return reply.length ? drainReply(reply) : reply;
+}
+
+// Log why a frame was given up on and leave the hint for fail().
+function frameFailed(data, attempts, seen, lastReply) {
+  const tally = Object.entries(seen).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`);
+  const shown = lastReply.slice(0, 16);
+  const last = shown.length
+    ? `; last reply ${bytesToHex(shown)} "${
+      String.fromCharCode(...shown).replace(/[^\x20-\x7e]/g, '.')}"`
+    : '';
+  log(`${frameKind(data)} not ACKed after ${attempts} tries (${
+    tally.join(', ') || 'no reply'})${last}`, 'warn');
+  frameFailureHint = seen.text ? FRAME_TEXT_HINT
+    : seen.nak ? nakHint(data)
+    : 'No ACK from the device. Check the cable and retry recovery.';
+  setRecoveryHint(frameFailureHint, 'error');
+  return false;
+}
+
+// textMeansStarted: for the last frame of an image the bootrom jumps to. If
+// its ACK is lost and the console starts printing, the image is running --
+// the CLI treats that TAIL as non-fatal too.
+async function sendFrameWithRetry(data, retries, timeoutMs, { textMeansStarted = false } = {}) {
+  const seen = { nak: 0, text: 0, noise: 0, silent: 0 };
+  let lastReply = [];
+  frameFailureHint = null;
   for (let i = 0; i < retries; i++) {
     serialFlush();
     await serialWrite(data);
-    try {
-      const ack = await serialRead(1, timeoutMs);
-      if (ack[0] === 0xaa) return true;
-      if (ack[0] === 0x55) {
-        sawNak = true;
-        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
-      }
-    } catch (e) { /* timeout, retry */ }
+    const reply = await readFrameReply(timeoutMs);
+    const kind = classifyFrameReply(reply);
+    if (kind === 'ack') return true;
+    if (kind === 'text' && textMeansStarted) {
+      log(`${frameKind(data)} not ACKed, but the console is printing: the image has started`,
+        'warn');
+      return true;
+    }
+    seen[kind]++;
+    if (reply.length) lastReply = reply;
+    if (kind === 'nak') setRecoveryHint(nakHint(data), 'error');
+    else if (kind === 'text') setRecoveryHint(FRAME_TEXT_HINT, 'error');
   }
-  setRecoveryHint(sawNak
-    ? 'Device kept rejecting frames (NAK). Check the image variant.'
-    : 'No ACK from the device. Check the cable and retry recovery.', 'error');
-  return false;
+  return frameFailed(data, retries, seen, lastReply);
 }
 
 async function standardHandshake() {
@@ -485,7 +547,8 @@ async function standardSendFirmware(firmware, profile, chip) {
     if (!await sendFrameWithRetry(buildDataFrame(i + 1, ubootChunks[i]), 32, 150)) return fail(`U-Boot chunk ${i+1} failed`);
     setProgress(i + 1, ubootChunks.length + 1, 'U-Boot');
   }
-  if (!await sendFrameWithRetry(buildTailFrame(ubootChunks.length + 1), 16, 150)) return fail('U-Boot TAIL failed');
+  if (!await sendFrameWithRetry(buildTailFrame(ubootChunks.length + 1), 16, 150,
+    { textMeansStarted: true })) return fail('U-Boot TAIL failed');
   completeStage('uboot');
   return true;
 }
@@ -494,31 +557,32 @@ async function standardSendFirmware(firmware, profile, chip) {
 // Protocol: V500
 // ============================================================
 async function sendFrmWaitAck(data, timeoutMs = 4000) {
+  frameFailureHint = null;
   await serialWrite(data);
   let retries = 0;
-  let sawNak = false;
+  const seen = { nak: 0, text: 0, noise: 0 };
+  let lastReply = [];
   const start = Date.now();
-  const failedHint = () => setRecoveryHint(sawNak
-    ? 'Device kept rejecting frames (NAK). Check the image variant.'
-    : 'No ACK from the device. Check the cable and retry recovery.', 'error');
   while (Date.now() - start < timeoutMs && retries < 10) {
+    let first;
     try {
-      const r = await serialRead(1, timeoutMs);
-      if (r[0] === 0xaa) return true;
-      if (r[0] === 0x55) {
-        sawNak = true;
-        setRecoveryHint('Device rejected a frame (NAK). Check the image variant.', 'error');
-        await serialWrite(data);
-        retries++;
-        continue;
-      }
-    } catch (e) {
-      failedHint();
-      return false;
+      first = await serialRead(1, timeoutMs - (Date.now() - start));
+    } catch (e) { break; /* timeout */ }
+    if (first[0] === FRAME_ACK) return true;
+    const reply = await drainReply([first[0]]);
+    const kind = classifyFrameReply(reply);
+    if (kind === 'ack') return true;
+    seen[kind]++;
+    lastReply = reply;
+    if (kind === 'nak') {
+      setRecoveryHint(nakHint(data), 'error');
+      await serialWrite(data);
+      retries++;
+    } else if (kind === 'text') {
+      setRecoveryHint(FRAME_TEXT_HINT, 'error');
     }
   }
-  failedHint();
-  return false;
+  return frameFailed(data, retries + 1, seen, lastReply);
 }
 
 async function sendDataToBootrom(data, address, label, onProgress) {
@@ -1142,7 +1206,14 @@ const logBuffer = [];
 function log(msg, cls = '') {
   const panel = document.getElementById('log-panel');
   const time = new Date().toLocaleTimeString();
-  panel.innerHTML += `<span class="dim">${time}</span> <span class="${cls}">${msg}</span>\n`;
+  // textContent, not innerHTML: messages can quote bytes the device sent.
+  const stamp = document.createElement('span');
+  stamp.className = 'dim';
+  stamp.textContent = time;
+  const body = document.createElement('span');
+  body.className = cls;
+  body.textContent = msg;
+  panel.append(stamp, ' ', body, '\n');
   panel.scrollTop = panel.scrollHeight;
   logBuffer.push(`${time} ${msg}`);
   if (cls === 'error' && document.getElementById('progress-card').classList.contains('active')) {
@@ -1177,7 +1248,8 @@ function fail(msg, hint) {
     el.classList.add('error');
   });
   setConnectPhase('error');
-  setRecoveryHint(hint || failHintFor(msg), 'error');
+  setRecoveryHint(hint || frameFailureHint || failHintFor(msg), 'error');
+  frameFailureHint = null;
   return false;
 }
 
@@ -1210,6 +1282,7 @@ async function resetUI() {
   document.getElementById('progress-bar').style.width = '0%';
   document.getElementById('progress-label').textContent = '0%';
   recoveryHintKey = '';
+  frameFailureHint = null;
   setRecoveryHint('Waiting for the device.', 'info');
   document.getElementById('log-panel').innerHTML = '';
   document.getElementById('status-msg').className = '';

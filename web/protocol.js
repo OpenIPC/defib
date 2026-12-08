@@ -498,6 +498,76 @@ function verifyFirmwareBytes(bytes, meta, actualSha) {
   return { ok: true };
 }
 
+// ================================================================
+// Bootrom replies to a HEAD/DATA/TAIL frame
+//
+// The bootrom answers a frame with one byte: 0xAA (ACK) or 0x55 (NAK,
+// frame CRC failed). 0x55 is also the "U" of "U-Boot", so a camera whose
+// bootrom handed over to the bootloader on the flash can look exactly like
+// one NAKing every frame if only the first reply byte is read. Classify the
+// whole reply window instead, as HiSiliconStandard._send_frame_with_retry()
+// does on the CLI side.
+// ================================================================
+
+const FRAME_ACK = 0xaa;
+const FRAME_NAK = 0x55;
+
+/** Name of a standard bootrom frame, from its type byte. */
+function frameKind(frame) {
+  switch (frame[0]) {
+    case 0xfe: return 'HEAD';
+    case 0xda: return 'DATA';
+    case 0xed: return 'TAIL';
+    default: return 'frame';
+  }
+}
+
+/**
+ * Classify the bytes that came back after sending one frame:
+ *   'ack'    — an ACK arrived (stray bytes before it are tolerated)
+ *   'silent' — nothing at all
+ *   'text'   — console text (letters and digits), not a bootrom reply
+ *   'nak'    — the bootrom NAKed the frame: NAK bytes and nothing else but
+ *              its own 0x20 markers and NULs
+ *   'noise'  — anything else, including a 0x55 mixed with other bytes
+ * Text wins over NAK so that "U-Boot ..." is never reported as a NAK.
+ */
+function classifyFrameReply(bytes) {
+  const reply = Array.from(bytes);
+  if (reply.length === 0) return 'silent';
+  if (reply.includes(FRAME_ACK)) return 'ack';
+  const alnum = reply.filter((b) =>
+    (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)).length;
+  if (alnum >= 3) return 'text';
+  const rest = reply.filter((b) => b !== 0x20 && b !== 0x00);
+  if (rest.length && rest.every((b) => b === FRAME_NAK)) return 'nak';
+  return 'noise';
+}
+
+// Console text says something is printing instead of the bootrom answering;
+// it does not say what. The log line quotes the text.
+const FRAME_TEXT_HINT =
+  'The camera printed console text instead of acknowledging the frame (the log ' +
+  'quotes it). Power-cycle the camera and retry recovery.';
+
+/**
+ * What a NAK means for this frame. The bootrom NAKs a frame whose CRC does
+ * not match: its bytes were damaged between the adapter's TX and the
+ * camera's RX. A HEAD frame carries a length, an address and a CRC and no
+ * firmware data, so a different image cannot fix a NAKed header — the old
+ * "check the image variant" wording sent the owner in #190 off asking for a
+ * board-specific DDR config.
+ */
+function nakHint(frame) {
+  const wiring = 'Check the adapter TX → camera RX wire, a shared GND, ' +
+    'and that the adapter runs at 3.3 V.';
+  if (frameKind(frame) === 'HEAD') {
+    return 'The bootrom rejected a transfer header (NAK). A header carries no firmware ' +
+      `data, so a different image will not help. ${wiring}`;
+  }
+  return `The bootrom rejected a frame (NAK): it arrived corrupted. ${wiring}`;
+}
+
 // Export for Node.js (no-op in browser)
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -511,5 +581,6 @@ if (typeof module !== 'undefined' && module.exports) {
     fwSourceUrls, bytesToHex, verifyFirmwareBytes,
     PROXY_WINDOW_SECONDS, proxySignatureMessage, hmacSha256Hex,
     buildOpenIpcProxyUrl,
+    FRAME_ACK, FRAME_NAK, frameKind, classifyFrameReply, FRAME_TEXT_HINT, nakHint,
   };
 }

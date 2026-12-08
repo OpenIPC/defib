@@ -736,3 +736,69 @@ describe('fwAssetName', () => {
     assert.equal(idx.size, 2);
   });
 });
+
+describe('frame replies', () => {
+  const {
+    frameKind, classifyFrameReply, nakHint, FRAME_TEXT_HINT,
+  } = require('./protocol.js');
+  const text = (s) => Array.from(s, (c) => c.charCodeAt(0));
+
+  it('names frames by their type byte', () => {
+    assert.equal(frameKind(buildHeadFrame(64, 0x04013000)), 'HEAD');
+    assert.equal(frameKind(buildDataFrame(1, new Uint8Array(4))), 'DATA');
+    assert.equal(frameKind(buildTailFrame(2)), 'TAIL');
+    assert.equal(frameKind(new Uint8Array([0xbd])), 'frame');
+  });
+
+  it('a lone 0xAA is an ACK', () => {
+    assert.equal(classifyFrameReply(new Uint8Array([0xaa])), 'ack');
+  });
+
+  it('tolerates late bootrom markers before the ACK', () => {
+    assert.equal(classifyFrameReply([0x20, 0x20, 0xaa]), 'ack');
+  });
+
+  it('nothing at all is silence', () => {
+    assert.equal(classifyFrameReply([]), 'silent');
+  });
+
+  it('a lone 0x55 is a NAK', () => {
+    assert.equal(classifyFrameReply([0x55]), 'nak');
+  });
+
+  it('a NAK among bootrom markers and NULs is still a NAK', () => {
+    assert.equal(classifyFrameReply([0x20, 0x00, 0x55]), 'nak');
+  });
+
+  it('a 0x55 mixed with other bytes is noise, not a NAK', () => {
+    assert.equal(classifyFrameReply([0x55, 0x2d, 0x80]), 'noise');
+    assert.equal(classifyFrameReply([0xff, 0x55]), 'noise');
+  });
+
+  it('the "U" of a U-Boot banner is text, not a NAK', () => {
+    assert.equal(classifyFrameReply(text('U-Boot 2016.11')), 'text');
+    assert.equal(classifyFrameReply(text('\r\nSystem startup\r\n')), 'text');
+  });
+
+  it('a run of bootrom 0x20 markers is not text', () => {
+    assert.equal(classifyFrameReply(text('     ')), 'noise');
+  });
+
+  it('a NAKed header is not blamed on the image', () => {
+    const hint = nakHint(buildHeadFrame(64, 0x04013000));
+    assert.match(hint, /header/);
+    assert.match(hint, /TX/);
+    assert.doesNotMatch(hint, /variant/);
+  });
+
+  it('a NAKed data frame points at the wiring', () => {
+    const hint = nakHint(buildDataFrame(1, new Uint8Array(4)));
+    assert.match(hint, /corrupted/);
+    assert.match(hint, /GND/);
+  });
+
+  it('the text hint does not guess which program is printing', () => {
+    assert.match(FRAME_TEXT_HINT, /console text/);
+    assert.doesNotMatch(FRAME_TEXT_HINT, /flash/);
+  });
+});
