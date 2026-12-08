@@ -580,8 +580,11 @@ class TestDumpFlashResume:
             "sf read": "SF: 12288 bytes @ 0x0 Read: OK\nOpenIPC # \n",
             "md.b 0x42000000 10": f"42000000: {valid_hex}    ................\nOpenIPC # \n",
             "crc32": "Unknown command\nOpenIPC # \n",
-            # Block at 0x2000 (8KB offset)
-            "md.b 0x42002000": f"42002000: {block_hex}    ................\nOpenIPC # \n",
+            # Block at 0x2000 (8KB offset): all 256 rows of the window
+            "md.b 0x42002000": "".join(
+                f"{0x42002000 + i:08x}: {block_hex}    ................\n"
+                for i in range(0, 0x1000, 16)
+            ) + "OpenIPC # \n",
         }
         transport = MockTransport(responses)
 
@@ -593,6 +596,8 @@ class TestDumpFlashResume:
                 on_log=logs.append,
             )
             assert any("Resuming" in msg for msg in logs)
+            with open(outpath, "rb") as f:
+                assert f.read() == b"\xAA" * 8192 + b"\xBB" * 4096
         finally:
             if os.path.exists(outpath):
                 os.unlink(outpath)

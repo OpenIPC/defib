@@ -891,7 +891,7 @@ async def _dump_flash_async(
     from rich.console import Console
     from rich.markup import escape
 
-    from defib.flashdump import dump_flash, dump_flash_tftp, parse_size
+    from defib.flashdump import dump_flash, dump_flash_tftp, parse_size, size_text
     from defib.transport.serial_platform import create_transport, normalize_port_name
     from defib.vendors.xiongmai import XM_CHAINLOAD_ADDR
 
@@ -946,14 +946,7 @@ async def _dump_flash_async(
         console.print(f"  Port: [cyan]{port}[/cyan]")
         console.print(f"  Output: [cyan]{output_file}[/cyan]")
         if flash_size:
-            # 0x120000 is not "1MB": show what will actually be read.
-            if flash_size % (1024 * 1024) == 0:
-                shown = f"{flash_size // (1024 * 1024)}MB"
-            elif flash_size % 1024 == 0:
-                shown = f"{flash_size // 1024} KiB"
-            else:
-                shown = f"{flash_size} bytes"
-            console.print(f"  Size: [cyan]{shown}[/cyan]")
+            console.print(f"  Size: [cyan]{size_text(flash_size)}[/cyan]")
         else:
             console.print("  Size: [cyan]auto-detect[/cyan]")
 
