@@ -766,6 +766,15 @@ describe('frame replies', () => {
     assert.equal(classifyFrameReply([0x55]), 'nak');
   });
 
+  it('a NAK among bootrom markers and NULs is still a NAK', () => {
+    assert.equal(classifyFrameReply([0x20, 0x00, 0x55]), 'nak');
+  });
+
+  it('a 0x55 mixed with other bytes is noise, not a NAK', () => {
+    assert.equal(classifyFrameReply([0x55, 0x2d, 0x80]), 'noise');
+    assert.equal(classifyFrameReply([0xff, 0x55]), 'noise');
+  });
+
   it('the "U" of a U-Boot banner is text, not a NAK', () => {
     assert.equal(classifyFrameReply(text('U-Boot 2016.11')), 'text');
     assert.equal(classifyFrameReply(text('\r\nSystem startup\r\n')), 'text');
@@ -788,7 +797,8 @@ describe('frame replies', () => {
     assert.match(hint, /GND/);
   });
 
-  it('the text hint says the flash bootloader is running', () => {
-    assert.match(FRAME_TEXT_HINT, /bootloader on the flash/);
+  it('the text hint does not guess which program is printing', () => {
+    assert.match(FRAME_TEXT_HINT, /console text/);
+    assert.doesNotMatch(FRAME_TEXT_HINT, /flash/);
   });
 });

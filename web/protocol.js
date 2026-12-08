@@ -527,8 +527,9 @@ function frameKind(frame) {
  *   'ack'    — an ACK arrived (stray bytes before it are tolerated)
  *   'silent' — nothing at all
  *   'text'   — console text (letters and digits), not a bootrom reply
- *   'nak'    — the bootrom NAKed the frame
- *   'noise'  — anything else
+ *   'nak'    — the bootrom NAKed the frame: NAK bytes and nothing else but
+ *              its own 0x20 markers and NULs
+ *   'noise'  — anything else, including a 0x55 mixed with other bytes
  * Text wins over NAK so that "U-Boot ..." is never reported as a NAK.
  */
 function classifyFrameReply(bytes) {
@@ -538,13 +539,16 @@ function classifyFrameReply(bytes) {
   const alnum = reply.filter((b) =>
     (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)).length;
   if (alnum >= 3) return 'text';
-  if (reply.includes(FRAME_NAK)) return 'nak';
+  const rest = reply.filter((b) => b !== 0x20 && b !== 0x00);
+  if (rest.length && rest.every((b) => b === FRAME_NAK)) return 'nak';
   return 'noise';
 }
 
+// Console text says something is printing instead of the bootrom answering;
+// it does not say what. The log line quotes the text.
 const FRAME_TEXT_HINT =
-  'The camera printed text instead of answering: the bootloader on the flash is ' +
-  'running, not the bootrom. Power-cycle the camera and retry recovery.';
+  'The camera printed console text instead of acknowledging the frame (the log ' +
+  'quotes it). Power-cycle the camera and retry recovery.';
 
 /**
  * What a NAK means for this frame. The bootrom NAKs a frame whose CRC does
