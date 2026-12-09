@@ -10,8 +10,10 @@ from defib.protocol.hisilicon_cv6xx import (
     CV6XX_SOCS,
     GSL_LOAD_ADDR,
     HiSiliconCV6xx,
+    SVB_TYPE_REG,
     build_ddr_table,
     parse_cv6xx_boot,
+    table_svb_type,
 )
 from defib.protocol.base import ProtocolError
 from defib.recovery.events import Stage
@@ -301,6 +303,48 @@ SPL_SILENT = (
 )
 
 
+def _with_svb_entry(
+    firmware: bytes, svb_type: int, name: bytes = b"Hi3516CV610-DMEB_4L_DDR3.xlsm",
+) -> bytes:
+    """`firmware` with table 0 named `name` and writing `svb_type` to the SVB
+    register, at the offsets the published tables use."""
+    parts = parse_cv6xx_boot(firmware)
+    data = bytearray(firmware)
+    table = parts.first_table_offset
+    data[table + 56:table + 56 + len(name)] = name
+    struct.pack_into("<4I", data, table + 760, SVB_TYPE_REG, svb_type, 0, 0x1025)
+    return bytes(data)
+
+
+class TestTableSvbType:
+    """The SKU a refused table was built for comes from the table (#148)."""
+
+    def test_reads_the_type_the_table_writes(self):
+        firmware = _with_svb_entry(_build_cv6xx_firmware(), 2)
+        assert table_svb_type(parse_cv6xx_boot(firmware)) == 2
+
+    def test_reads_the_table_the_board_id_selects(self):
+        firmware = _with_svb_entry(_build_cv6xx_firmware(), 2)
+        # Board 1 maps to table 1, which carries no entry.
+        assert table_svb_type(parse_cv6xx_boot(firmware), board_id=1) is None
+
+    def test_a_table_without_the_entry_has_none(self):
+        assert table_svb_type(parse_cv6xx_boot(_build_cv6xx_firmware())) is None
+
+    def test_an_address_inside_another_entry_is_not_a_write(self):
+        # Entry 46 (offset 744) holds the register as its value and 1 as its
+        # delay; a scan of every word would take that for a type-1 write.
+        firmware = bytearray(_with_svb_entry(_build_cv6xx_firmware(), 2))
+        table = parse_cv6xx_boot(bytes(firmware)).first_table_offset
+        struct.pack_into("<4I", firmware, table + 744, 0x11020168, SVB_TYPE_REG, 1, 0)
+        assert table_svb_type(parse_cv6xx_boot(bytes(firmware))) == 2
+
+    def test_another_chips_table_is_not_read(self):
+        # Hi3519DV500 tables write the same register with another meaning.
+        firmware = _with_svb_entry(_build_cv6xx_firmware(), 4, name=b"")
+        assert table_svb_type(parse_cv6xx_boot(firmware)) is None
+
+
 class TestCV6xxDdrTrainingVerdict:
     """The SPL says how DDR training went; send_firmware must listen (#148).
 
@@ -328,6 +372,19 @@ class TestCV6xxDdrTrainingVerdict:
         assert not result.retryable
         assert Stage.DDR_TABLE in result.stages_completed
         assert Stage.UBOOT not in result.stages_completed
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_table_names_the_sku_it_was_for(self):
+        transport = _transport_through_ddr_table(SPL_REJECTED)
+        protocol = HiSiliconCV6xx(ddr_training_wait=1.0, ddr_training_timeout=0.5)
+        firmware = _with_svb_entry(_build_cv6xx_firmware(), 2)
+        result = await protocol.send_firmware(transport, firmware)
+
+        assert not result.success
+        assert "rejected the DDR table" in result.error
+        assert "20B/20S/20G" in result.error
+        assert "factory boot area" in result.error
+        assert not result.retryable
 
     @pytest.mark.asyncio
     async def test_a_table_that_never_trains_says_so(self):
