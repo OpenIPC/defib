@@ -153,15 +153,17 @@ DEFAULT_FLASH_TYPE = "nor"
 # #112 always 404'd, so auto-download could never work and users had to
 # hand-seed the cache.
 #
-# Variants are board-specific: across the five hi3516cv610 images the GSL is
-# identical but each carries a different U-Boot, and the DDR table differs by
-# the numeric prefix (00g/00s share one, 10b another, 20g/20s a third). Nothing
-# in the recovery handshake identifies the board, so a variant cannot be
-# guessed — a chip with more than one published image must be requested
-# explicitly as "chip:variant" (e.g. hi3516cv610:00g).
+# Variants are board-specific: the hi3516cv610 images carry different DDR
+# tables -- 00g/00s share one (512 MB BGA), 10b another, 20g/20s a third
+# (128 MB DDR3 QFN) -- and 00s-qfn128 is an 00S on 128 MB DDR3 QFN, with the
+# factory table of an H5SVX-50PSD-V2 (#148, OpenIPC/u-boot#302). The chip
+# SKU alone does not settle the memory, and nothing in the recovery handshake
+# identifies the board, so a variant cannot be guessed -- a chip with more
+# than one published image must be requested explicitly as "chip:variant"
+# (e.g. hi3516cv610:00g).
 BOOT_IMAGE_VARIANTS: dict[str, tuple[str, ...]] = {
     "hi3516cv608": (),  # single image, no variant suffix
-    "hi3516cv610": ("00g", "00s", "10b", "20g", "20s"),
+    "hi3516cv610": ("00g", "00s", "00s-qfn128", "10b", "20g", "20s"),
     "hi3519dv500": ("dmeb", "dmebpro"),
     # hi3516cv613 and hi3516dv500 have no published boot image yet.
 }
