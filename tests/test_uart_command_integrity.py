@@ -176,3 +176,23 @@ async def test_an_uncleared_line_is_never_retyped_or_entered(monkeypatch) -> Non
     assert b"\r" not in typed
     assert typed == command[:6].encode()
     assert transport.ctrl_c_sent >= 1
+
+
+class MainlinePromptTransport(EchoingPromptTransport):
+    """A mainline-style console: "=> " instead of "# "."""
+
+    def enqueue_rx(self, data: bytes) -> None:
+        super().enqueue_rx(data.replace(b"OpenIPC # ", b"=> "))
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_line_is_cancelled_on_a_mainline_prompt_too() -> None:
+    """Hikvision's chainload also accepts an OpenIPC U-Boot whose prompt is
+    "=> "; cancelling a line there must see that prompt come back."""
+    transport = MainlinePromptTransport(corrupt_once_at=5)
+    command = "sf write 0x82000000 0x50000 0x1c6f58"
+    response = await send_command(
+        transport, command, timeout=1.0, wait_for="=> ", verify_echo=True
+    )
+    assert "=> " in response
+    assert transport.all_tx_data.count(b"\r") == 1

@@ -800,14 +800,15 @@ class ConsoleLost(TransportError):
 
 
 def _ends_at_prompt(buf: bytes | bytearray) -> bool:
-    """Whether the last line is a prompt: ends in "#" and is no md line.
+    """Whether the last line is a prompt: ends in "#" (or mainline's "=>")
+    and is no md line.
 
     An md.b line may end in "# " from its text column; it starts with its
     address, a prompt does not.
     """
     lines = bytes(buf[-160:]).decode("ascii", errors="replace").splitlines()
     last = next((ln for ln in reversed(lines) if ln.strip()), "")
-    return last.rstrip().endswith("#") and not _MD_ADDR_RE.match(last)
+    return last.rstrip().endswith(("#", "=>")) and not _MD_ADDR_RE.match(last)
 
 
 async def _quiet_console(
