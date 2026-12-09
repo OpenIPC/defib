@@ -476,9 +476,10 @@ async function sendFrameWithRetry(data, retries, timeoutMs, { textMeansStarted =
 async function standardHandshake() {
   log('Waiting for bootrom. Power-cycle the device now.', 'info');
   setStage('handshake');
-  let counter = 0;
+  const markers = createMarkerDetector();
   let lastActivity = Date.now();
   let terminalText = '';
+  let sawConsole = false;
   while (true) {
     warnIfHandshakeSilent(lastActivity);
     try {
@@ -489,12 +490,16 @@ async function standardHandshake() {
         if (terminalText.length > 512) terminalText = terminalText.slice(-256);
         observeTerminal(terminalText);
       }
-      if (b[0] === 0x00) continue;
-      if (b[0] === 0x20) {
-        counter++;
-        if (counter === 1) setRecoveryHint('BootROM sync bytes detected. Completing handshake.', 'info');
-      } else counter = 0;
-      if (counter >= 5) {
+      const entered = markers.feed(b[0], lastActivity);
+      if (markers.inConsoleText && !sawConsole) {
+        sawConsole = true;
+        log('The camera is printing console output. Power it off, wait 2 s, and power it on.',
+          'warn');
+      }
+      if (b[0] === 0x20 && !markers.inConsoleText && !entered) {
+        setRecoveryHint('BootROM sync bytes detected. Completing handshake.', 'info');
+      }
+      if (entered) {
         serialFlush();
         await serialWrite(new Uint8Array([0xaa]));
         serialFlush();

@@ -152,26 +152,21 @@ class TestFastBootRecovery:
         assert b"\xaa" in transport.all_tx_data
 
     @pytest.mark.asyncio
-    async def test_no_flood_while_device_running(self):
+    async def test_no_flood_while_device_running(self, monkeypatch):
         """Manual mode: no 0xAA sent while device is active (avoids 0x07 echo).
 
         If we flood 0xAA to a running Linux/U-Boot, it echoes 0x07 (BEL)
         which pollutes the buffer and prevents bootrom detection.
         """
-        transport = MockTransport(flush_clears_buffer=True)
-
-        # Running device sends shell output, then bootrom pattern
-        # (no timeout gap = device never went silent = no flooding)
-        transport.enqueue_rx(b"shell output\r\n" + b"\x20" * 5)
-
-        protocol = HiSiliconStandard()
-        result = await protocol.handshake(transport)
-
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, b"shell output\r\n")
+        t.text(0.5, b"\x20" * 5)  # bootrom after a 0.5 s quiet line
+        result = await HiSiliconStandard().handshake(t)
         assert result.success
-        # 0xAA should only appear once (the final ACK after 5x 0x20),
-        # NOT during the "shell output" phase
-        tx = transport.all_tx_data
-        assert tx == b"\xaa"
+        # Nothing at all went out while the device was printing; the only
+        # write is the lone ACK to the markers.
+        assert t.writes == [(pytest.approx(0.5 + 4 * t.BYTE_S), b"\xaa")]
+
 
     @pytest.mark.asyncio
     async def test_continuous_ack_sends_aa_before_bootrom(self):
@@ -246,6 +241,115 @@ class TestFastBootRecovery:
         assert Stage.DDR_INIT in result.stages_completed
         assert Stage.SPL in result.stages_completed
         assert Stage.UBOOT in result.stages_completed
+
+
+class _LineDone(Exception):
+    """The scripted line has nothing more to say."""
+
+
+class _ScriptedLine:
+    """A serial line on a scripted clock: bytes arrive at given times, and a
+    read times out only if nothing arrives within its timeout. Ends the
+    handshake (which otherwise waits forever) once the script runs out."""
+
+    BYTE_S = 1 / 11520  # one byte at 115200 8N1
+
+    def __init__(self, monkeypatch, tail_s: float = 3.0) -> None:
+        import defib.protocol.hisilicon_standard as hs
+
+        self.now = 0.0
+        self.rx: list[tuple[float, bytes]] = []
+        self.writes: list[tuple[float, bytes]] = []
+        self.tail_s = tail_s
+        monkeypatch.setattr(hs, "_monotonic", lambda: self.now)
+
+    def text(self, at: float, data: bytes) -> None:
+        for i, b in enumerate(data):
+            self.rx.append((at + i * self.BYTE_S, bytes([b])))
+
+    async def read(self, size: int, timeout: float | None = None) -> bytes:
+        await asyncio.sleep(0)
+        if not self.rx:
+            self.now += timeout or 0
+            if self.now > self.tail_s:
+                raise _LineDone
+            raise TransportTimeout("quiet")
+        at, b = self.rx[0]
+        if timeout is not None and at > self.now + timeout:
+            self.now += timeout
+            raise TransportTimeout("quiet")
+        self.rx.pop(0)
+        self.now = max(self.now, at)
+        return b
+
+    async def write(self, data: bytes) -> None:
+        self.writes.append((self.now, bytes(data)))
+
+    async def flush_input(self) -> None:
+        self.rx = [(at, b) for at, b in self.rx if at > self.now]
+
+
+BANNER_190 = (
+    b"mmcblk0: p1\r\n\r\n"
+    b"            _ _ _ _ _ _ _ _ _ _ _ _\r\n"
+    b"            \\  _  _   _  _ _ ___\r\n"
+)
+
+
+class TestConsoleSpacesAreNotMarkers:
+    """#190: the stock Linux banner on a Hi3518EV300 has runs of twelve
+    spaces, which the handshake used to take for bootrom markers."""
+
+    @pytest.mark.asyncio
+    async def test_banner_is_not_a_handshake(self, monkeypatch):
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, BANNER_190)
+        with pytest.raises(_LineDone):
+            await HiSiliconStandard().handshake(t)
+        # No lone ACK. The 64-byte flood may start, but only after the line
+        # has been quiet for the 1 s manual-mode read timeout.
+        assert all(len(w) == 64 for _, w in t.writes)
+        assert all(at >= 1.0 for at, _ in t.writes)
+
+    @pytest.mark.asyncio
+    async def test_spaces_after_a_short_pause_in_console_output(self, monkeypatch):
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, b"Linux\r\n")
+        t.text(0.05, b" " * 12 + b"_ _\r\n")  # 50 ms pause: still console output
+        with pytest.raises(_LineDone):
+            await HiSiliconStandard().handshake(t)
+        assert not any(w == b"\xaa" for _, w in t.writes)
+
+    @pytest.mark.asyncio
+    async def test_markers_after_a_quiet_line_count(self, monkeypatch):
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, b"login: ")
+        t.text(0.2, b"\x20" * 5)
+        result = await HiSiliconStandard().handshake(t)
+        assert result.success
+        assert [w for _, w in t.writes] == [b"\xaa"]
+
+    @pytest.mark.asyncio
+    async def test_after_a_250ms_reset_pulse_in_flood_mode(self, monkeypatch):
+        """Automated power control (Vectis pulses 250 ms): text just before
+        power-off, a short marker burst right after power-on."""
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, b"# reboot\r\n")
+        t.text(0.25, b"\x20" * 6 + b"\r\nSystem startup\r\n")
+        protocol = HiSiliconStandard()
+        protocol.set_continuous_ack(True)
+        result = await protocol.handshake(t)
+        assert result.success
+
+    @pytest.mark.asyncio
+    async def test_long_run_counts_when_queued_behind_text(self, monkeypatch):
+        """A bridge that delivers queued bytes together hides the quiet gap
+        before the markers; their length still gives them away."""
+        t = _ScriptedLine(monkeypatch)
+        t.text(0.0, b"login:" + b"\x20" * 40)
+        result = await HiSiliconStandard().handshake(t)
+        assert result.success
+        assert [w for _, w in t.writes] == [b"\xaa"]
 
 
 class TestStandardFirmwareTransfer:
