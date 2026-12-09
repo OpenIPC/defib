@@ -331,6 +331,14 @@ class TestTableSvbType:
     def test_a_table_without_the_entry_has_none(self):
         assert table_svb_type(parse_cv6xx_boot(_build_cv6xx_firmware())) is None
 
+    def test_an_address_inside_another_entry_is_not_a_write(self):
+        # Entry 46 (offset 744) holds the register as its value and 1 as its
+        # delay; a scan of every word would take that for a type-1 write.
+        firmware = bytearray(_with_svb_entry(_build_cv6xx_firmware(), 2))
+        table = parse_cv6xx_boot(bytes(firmware)).first_table_offset
+        struct.pack_into("<4I", firmware, table + 744, 0x11020168, SVB_TYPE_REG, 1, 0)
+        assert table_svb_type(parse_cv6xx_boot(bytes(firmware))) == 2
+
     def test_another_chips_table_is_not_read(self):
         # Hi3519DV500 tables write the same register with another meaning.
         firmware = _with_svb_entry(_build_cv6xx_firmware(), 4, name=b"")
@@ -375,7 +383,7 @@ class TestCV6xxDdrTrainingVerdict:
         assert not result.success
         assert "rejected the DDR table" in result.error
         assert "20B/20S/20G" in result.error
-        assert "SoC marking" in result.error
+        assert "factory boot area" in result.error
         assert not result.retryable
 
     @pytest.mark.asyncio

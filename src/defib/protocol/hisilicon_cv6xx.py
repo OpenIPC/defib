@@ -74,10 +74,15 @@ SPL_TABLE_REJECTED = "The table is incorrect"
 # (0x101E010C) and refuses any pair not listed here. The K662C6S factory GSL in
 # the 20s/20g images makes the same check. Every published table carries the
 # write as one register entry, (0x11020134, type, ...), at table offset 760.
+# Entries are four words each and start at offset 8 mod 16, so only those
+# offsets are read: an address in another entry's value or delay word is not
+# a write to it.
 # The map is the cv608/cv610 GSL's: Hi3519DV500 tables write that register
 # too, with another meaning, so only a table whose header names one of these
 # chips (the .xlsm file name, at table offset 56) is read this way.
 SVB_TYPE_REG = 0x11020134
+SVB_ENTRY_SIZE = 16
+SVB_ENTRY_PHASE = 8
 SVB_TABLE_NAME_OFFSET = 56
 SVB_TABLE_CHIPS = (b"Hi3516CV608-", b"Hi3516CV610-")
 SVB_TYPE_SKUS = {
@@ -363,7 +368,7 @@ def table_svb_type(parts: CV6xxBootParts, board_id: int = 0) -> int | None:
     table = _selected_table(parts, board_id)
     if not table[SVB_TABLE_NAME_OFFSET:].startswith(SVB_TABLE_CHIPS):
         return None
-    for offset in range(0, len(table) - 7, 4):
+    for offset in range(SVB_ENTRY_PHASE, len(table) - 7, SVB_ENTRY_SIZE):
         address, value = struct.unpack_from("<2I", table, offset)
         if address == SVB_TYPE_REG and value in SVB_TYPE_SKUS:
             return int(value)
@@ -698,10 +703,14 @@ class HiSiliconCV6xx(BootProtocol):
                 verdict = (
                     f"its chip-SKU check found that the table is for "
                     f"{SVB_TYPE_SKUS[svb_type]}, and this chip's OTP ID is "
-                    f"not one of those. Pick the -c variant that matches the "
-                    f"SoC marking; if none does, the boot table in the "
-                    f"board's own flash (its first 256 KB) carries the right "
-                    f"one."
+                    f"not one of those. The board needs a boot image whose "
+                    f"table is for its own SKU and its own memory: the SKU "
+                    f"alone does not fix the memory (an 00S has been seen "
+                    f"with 128 MB DDR3 on QFN, not the 00s image's 512 MB "
+                    f"BGA), and with -f the file decides, not -c. If no "
+                    f"published image fits, a backup of the board's factory "
+                    f"boot area (the first 256 KB of a stock flash dump) "
+                    f"carries one that does."
                 )
             return RecoveryResult(
                 success=False, stages_completed=stages, retryable=False,
