@@ -213,15 +213,18 @@ async def _read_until_prompt(
 
 
 async def _cancel_partial_uboot_line(transport: Transport) -> None:
-    """Abort a partially entered U-Boot line and return to a clean prompt."""
-    # Ctrl-C is handled by the hush/CLI editor before command execution.  Send
-    # several copies because this helper is specifically used on an unreliable
-    # UART link, then press Enter and wait for the prompt to settle.
-    for _ in range(3):
-        await transport.write(b"\x03")
-        await asyncio.sleep(0.01)
-    await transport.write(b"\r")
-    await _read_until_prompt(transport, timeout=2.0)
+    """Abort a partially entered U-Boot line and return to a clean prompt.
+
+    Ctrl-C alone: the line editor drops the line and prints a fresh prompt.
+    No Enter, which would run the half-typed (maybe corrupted) line if the
+    Ctrl-C was lost on this unreliable link. Waits until the console is
+    quiet at a prompt, so late echoes cannot spoil the retyped line. If no
+    prompt comes back, the retyped line's echo check fails in turn.
+    """
+    try:
+        await _quiet_console(transport, quiet=0.3, limit=6.0, every=1.0)
+    except ConsoleLost:
+        pass
 
 
 async def write_uboot_line_with_echo_verify(
@@ -765,7 +768,7 @@ async def _get_device_crc32(
     U-Boot crc32 output: "CRC32 for 42000000 ... 42000fff ==> abcd1234"
     """
     cmd = f"crc32 0x{addr:x} 0x{size:x}"
-    resp = await send_command(transport, cmd, timeout=timeout, wait_for="# ")
+    resp = await send_command(transport, cmd, timeout=timeout, wait_for="# ", verify_echo=True)
     # Parse "==> XXXXXXXX" pattern
     m = re.search(r"==>\s*([0-9a-fA-F]{8})", resp)
     if m:
@@ -852,7 +855,10 @@ async def _md_read(
             await transport.read(avail, timeout=0.1)
     except Exception:
         pass
-    await transport.write(f"md.b 0x{addr:x} 0x{n:x}\r".encode("ascii"))
+    # Typed with its echo checked: a digit flipped on the way in would make
+    # it read another address, and one U-Boot may not touch aborts and
+    # resets the board (firmware#3101).
+    await write_uboot_line_with_echo_verify(transport, f"md.b 0x{addr:x} 0x{n:x}")
 
     buf = bytearray()
     deadline = time.monotonic() + timeout
@@ -1102,6 +1108,7 @@ async def dump_flash(
     # a bootloader header — never all-zeros, all-0xFF, or all-0x55.
     check_resp = await send_command(
         transport, f"md.b 0x{ram_addr:x} 10", timeout=5.0, wait_for="# ",
+        verify_echo=True,
     )
     check_data = parse_md_output(check_resp)
     # NAND reads were each checked for "read: OK", and an erased or bad
@@ -1181,13 +1188,13 @@ async def dump_flash(
                     if attempt < max_retries:
                         if on_log:
                             on_log(f"Transport error at 0x{offset:x}: {exc}, retry {attempt + 1}")
-                        import asyncio
-                        await asyncio.sleep(1.0)
-                        # Try to recover: send empty line to get a prompt
+                        # Back to a prompt before retyping; an empty Enter
+                        # would rerun the last md.b.
                         try:
-                            await send_command(transport, "", timeout=3.0, wait_for="# ")
-                        except Exception:
-                            pass
+                            await _quiet_console(transport)
+                        except ConsoleLost:
+                            f.truncate(offset)
+                            raise
                         continue
                     f.truncate(offset)
                     raise RuntimeError(
@@ -1207,21 +1214,20 @@ async def dump_flash(
                         f"(0x{remaining:x} bytes) in {max_retries + 1} tries. {_RESUME_HINT}"
                     )
 
-                # CRC32 verification if available
-                if has_crc32 and len(chunk_data) == remaining:
+                # With crc32 a chunk is kept only once the device has
+                # confirmed it: a hex digit flipped on the wire still parses
+                # (firmware#3101 got "baudrate=1152?0" into a dump that way).
+                if has_crc32:
+                    import zlib
+                    local_crc = zlib.crc32(chunk_data) & 0xFFFFFFFF
                     try:
-                        import zlib
-                        local_crc = zlib.crc32(chunk_data) & 0xFFFFFFFF
-                        device_crc = await _get_device_crc32(
-                            transport, addr, remaining
-                        )
+                        device_crc = await _get_device_crc32(transport, addr, remaining)
                     except Exception:
-                        # CRC check failed due to transport — still have data, use it
-                        break
-                    if device_crc is None or device_crc != local_crc:
+                        device_crc = None
+                    if device_crc != local_crc:
                         errors += 1
+                        retries_total += 1
                         if attempt < max_retries:
-                            retries_total += 1
                             if on_log:
                                 dev = "?" if device_crc is None else f"{device_crc:08x}"
                                 on_log(
@@ -1229,11 +1235,18 @@ async def dump_flash(
                                     f"(local={local_crc:08x} device={dev}), "
                                     f"retry {attempt + 1}"
                                 )
+                            try:
+                                await _quiet_console(transport)
+                            except ConsoleLost:
+                                f.truncate(offset)
+                                raise
                             continue
-                        if on_log:
-                            on_log(f"CRC mismatch at 0x{offset:x} after {max_retries} retries")
-                    else:
-                        verified += 1
+                        f.truncate(offset)
+                        raise RuntimeError(
+                            f"0x{offset:x} never matched the device's crc32 in "
+                            f"{max_retries + 1} tries. {_RESUME_HINT}"
+                        )
+                    verified += 1
                 break
 
             f.write(chunk_data)

@@ -244,9 +244,25 @@ class MockTransport:
         self._default = "OpenIPC # \n"
         self._rx = bytearray()
         self._tx_log: list[bytes] = []
+        self._line = bytearray()
 
     async def write(self, data: bytes) -> None:
-        self._tx_log.append(data)
+        """U-Boot's line editor: echo each key, run the line on Enter."""
+        for b in data:
+            if b == 0x03:
+                self._line.clear()
+                self._rx.extend(b"<INTERRUPT>\nOpenIPC # ")
+            elif b in (0x0D, 0x0A):
+                line = bytes(self._line) + b"\r"
+                self._line.clear()
+                self._rx.extend(b"\r\n")
+                self._tx_log.append(line)
+                await self.handle(line)
+            else:
+                self._line.append(b)
+                self._rx.append(b)
+
+    async def handle(self, data: bytes) -> None:
         cmd = data.decode("ascii", errors="replace").strip()
         # Match command prefix
         for prefix, response in self._responses.items():
@@ -422,9 +438,8 @@ class RamDevice(MockTransport):
         super().__init__()
         self.base, self.ram, self.flaky = base, ram, set(flaky or ())
 
-    async def write(self, data: bytes) -> None:
+    async def handle(self, data: bytes) -> None:
         import zlib
-        self._tx_log.append(data)
         parts = data.decode().split()
         if parts[:1] == ["crc32"]:
             a, n = int(parts[1], 16) - self.base, int(parts[2], 16)
@@ -487,11 +502,11 @@ class TestVerifyAndRepair:
         path = self._setup(tmp_path, ram, bytes(bad))
 
         class Broken(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"md.b"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         with pytest.raises(RuntimeError, match="0x0"):
             await verify_and_repair(Broken(self.BASE, ram), path, self.BASE, len(ram))
@@ -511,11 +526,11 @@ class TestVerifyAndRepairFailures:
         path.write_bytes(bytes(bad))
 
         class LastChunkUnreadable(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"md.b 0x82003000"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         with pytest.raises(RuntimeError, match="0x3000"):
             await verify_and_repair(
@@ -532,11 +547,11 @@ class TestVerifyAndRepairFailures:
         path.write_bytes(ram)
 
         class Mute(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"crc32"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         dev = Mute(self.BASE, ram)
         with pytest.raises(RuntimeError, match="could not be verified"):
@@ -736,3 +751,54 @@ def test_cli_dump_flash_passes_chip_to_uart_dump(monkeypatch):
     ])
     assert result.exit_code == 0, result.output
     assert seen["chip"] == "gk7201v200"
+
+
+class TestDumpOnACorruptingLine:
+    """firmware#3101: a link that flips the odd bit, both ways."""
+
+    BASE = 0x82000000
+    RAM = bytes([0xEA, 0x00, 0x04, 0x17]) * 4 + os.urandom(0x3000 - 16)
+
+    @pytest.mark.asyncio
+    async def test_a_mistyped_md_b_is_never_run(self, tmp_path):
+        """A digit flipped on the way in would read another address; one
+        U-Boot may not touch aborts and resets the board."""
+        from defib.flashdump import dump_flash
+
+        class Typo(RamDevice):
+            flipped = False
+
+            async def write(self, data: bytes) -> None:
+                for b in data:
+                    if (not self.flipped and bytes(self._line) == b"md.b 0x"
+                            and b == ord("8")):
+                        b, self.flipped = ord("0"), True
+                    await super().write(bytes((b,)))
+
+        dev = Typo(self.BASE, self.RAM)
+        path = tmp_path / "dump.bin"
+        await dump_flash(dev, str(path), flash_size=len(self.RAM), ram_addr=self.BASE)
+        assert dev.flipped
+        for line in dev._tx_log:
+            if line.startswith(b"md.b"):
+                assert int(line.split()[1], 16) >= self.BASE, line
+        assert path.read_bytes() == self.RAM
+
+    @pytest.mark.asyncio
+    async def test_a_chunk_crc32_never_confirms_is_not_kept(self, tmp_path):
+        from defib.flashdump import dump_flash
+
+        class NoCrcFor0x1000(RamDevice):
+            async def handle(self, data: bytes) -> None:
+                if data.startswith(b"crc32 0x82001000 "):
+                    self._rx.extend(b"OpenIPC # ")
+                else:
+                    await super().handle(data)
+
+        path = tmp_path / "dump.bin"
+        with pytest.raises(RuntimeError, match="0x1000 never matched"):
+            await dump_flash(
+                NoCrcFor0x1000(self.BASE, self.RAM), str(path),
+                flash_size=len(self.RAM), ram_addr=self.BASE,
+            )
+        assert path.read_bytes() == self.RAM[:0x1000]

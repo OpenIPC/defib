@@ -20,7 +20,9 @@ class EchoingPromptTransport(MockTransport):
         await super().write(data)
         for byte in data:
             if byte == 0x03:
-                # Ctrl-C used by the retry path; no echo is required.
+                # U-Boot drops the line and prints a fresh prompt.
+                self.enqueue_rx(b"<INTERRUPT>\r\nOpenIPC # ")
+                self._position = 0
                 continue
             if byte == 0x0D:
                 self.enqueue_rx(b"\r\nOpenIPC # ")
@@ -67,6 +69,9 @@ async def test_echo_mismatch_cancels_line_and_retypes_before_enter() -> None:
     assert first_ctrl_c != -1
     assert first_ctrl_c < first_cr
     assert transport.all_tx_data.endswith(command.encode("ascii") + b"\r")
+    # Cancelled with Ctrl-C alone: an Enter would run the line if the
+    # Ctrl-C were lost. Only the verified line is ever entered.
+    assert transport.all_tx_data.count(b"\r") == 1
 
 
 class NoEchoPromptTransport(MockTransport):
@@ -74,6 +79,8 @@ class NoEchoPromptTransport(MockTransport):
         await super().write(data)
         if b"\r" in data:
             self.enqueue_rx(b"\r\nOpenIPC # ")
+        if b"\x03" in data:
+            self.enqueue_rx(b"<INTERRUPT>\r\nOpenIPC # ")
 
 
 @pytest.mark.asyncio
