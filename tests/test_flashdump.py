@@ -200,14 +200,40 @@ class TestCrc32Detection:
     """Test CRC32 command detection and parsing."""
 
     @pytest.mark.asyncio
-    async def test_crc32_probe_silence_degrades_to_unverified_dump(self):
+    async def test_an_unclear_crc32_probe_stops_the_dump(self):
+        """firmware#3101: a garbled answer is not "no crc32". Carrying on
+        unverified on a line that loses bytes would keep a corrupt image."""
         from defib.flashdump import _detect_crc32
 
-        class SilentTransport(MockTransport):
-            async def write(self, data: bytes) -> None:
-                self._tx_log.append(data)
+        transport = MockTransport({"crc32": "OpenIPC # \n"})
+        with pytest.raises(RuntimeError, match="no clear answer"):
+            await _detect_crc32(transport)
+        assert sum(b.startswith(b"crc32") for b in transport._tx_log) == 3
 
-        transport = SilentTransport()
+    @pytest.mark.asyncio
+    async def test_a_lost_crc32_probe_answer_is_asked_again(self):
+        from defib.flashdump import _detect_crc32
+
+        class LosesFirstAnswer(MockTransport):
+            lost = False
+
+            async def handle(self, data: bytes) -> None:
+                if data.startswith(b"crc32") and not self.lost:
+                    self.lost = True
+                    self._rx.extend(b"CRC3\xff\xfe")
+                    return
+                await super().handle(data)
+
+        transport = LosesFirstAnswer(
+            {"crc32": "CRC32 for 00000000 ... ffffffff ==> 00000000\nOpenIPC # "}
+        )
+        assert await _detect_crc32(transport) is True
+
+    @pytest.mark.asyncio
+    async def test_unknown_crc32_still_means_an_unverified_dump(self):
+        from defib.flashdump import _detect_crc32
+
+        transport = MockTransport({"crc32": "Unknown command 'crc32' - try 'help'\nOpenIPC # "})
         assert await _detect_crc32(transport) is False
 
 
@@ -760,19 +786,23 @@ class TestDumpOnACorruptingLine:
     RAM = bytes([0xEA, 0x00, 0x04, 0x17]) * 4 + os.urandom(0x3000 - 16)
 
     @pytest.mark.asyncio
-    async def test_a_mistyped_md_b_is_never_run(self, tmp_path):
+    @pytest.mark.parametrize("skip", [0, 1, 3])  # the sanity check, windows 0 and 2
+    async def test_a_mistyped_md_b_is_never_run(self, tmp_path, skip):
         """A digit flipped on the way in would read another address; one
         U-Boot may not touch aborts and resets the board."""
         from defib.flashdump import dump_flash
 
         class Typo(RamDevice):
             flipped = False
+            seen = 0
 
             async def write(self, data: bytes) -> None:
                 for b in data:
                     if (not self.flipped and bytes(self._line) == b"md.b 0x"
                             and b == ord("8")):
-                        b, self.flipped = ord("0"), True
+                        if self.seen == skip:
+                            b, self.flipped = ord("0"), True
+                        self.seen += 1
                     await super().write(bytes((b,)))
 
         dev = Typo(self.BASE, self.RAM)
@@ -802,3 +832,44 @@ class TestDumpOnACorruptingLine:
                 flash_size=len(self.RAM), ram_addr=self.BASE,
             )
         assert path.read_bytes() == self.RAM[:0x1000]
+
+
+class TestVerifyAndRepairOnACorruptingLine:
+    BASE = 0x82000000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cmd", [b"crc32", b"md.b"])
+    async def test_a_command_whose_echo_fails_once_is_retried(self, tmp_path, cmd):
+        from defib.flashdump import verify_and_repair
+
+        ram = os.urandom(0x2000)
+        bad = bytearray(ram)
+        bad[0x1010] ^= 1
+        path = tmp_path / "dump.bin"
+        path.write_bytes(bytes(bad))
+
+        class GarblesOnce(RamDevice):
+            """Echoes the first ``cmd`` wrong on every one of the echo
+            writer's attempts, so the writer itself gives up once."""
+            attempts = 0
+
+            @property
+            def done(self) -> bool:
+                return self.attempts > 8
+
+            async def write(self, data: bytes) -> None:
+                for b in data:
+                    if not self._line and b == cmd[0]:
+                        self.attempts += 1
+                    if (not self.done and bytes(self._line + bytes((b,))).startswith(cmd[:1])
+                            and b not in (3, 13)):
+                        self._line.append(b)
+                        self._rx.append(ord("?"))  # typed in, echoed wrong
+                        continue
+                    await super().write(bytes((b,)))
+
+        dev = GarblesOnce(self.BASE, ram)
+        fixed = await verify_and_repair(dev, str(path), self.BASE, len(ram))
+        assert dev.done
+        assert fixed == 1
+        assert path.read_bytes() == ram

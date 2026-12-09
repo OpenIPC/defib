@@ -150,3 +150,29 @@ async def test_legacy_wait_for_allows_reset_without_returned_prompt() -> None:
     )
 
     assert response == ""
+
+
+class LosesEveryCtrlC(EchoingPromptTransport):
+    """Echoes typed keys but never gets a Ctrl-C."""
+
+    async def write(self, data: bytes) -> None:
+        await super().write(data.replace(b"\x03", b""))
+        self.ctrl_c_sent = getattr(self, "ctrl_c_sent", 0) + data.count(b"\x03")
+
+
+@pytest.mark.asyncio
+async def test_an_uncleared_line_is_never_retyped_or_entered(monkeypatch) -> None:
+    """If no Ctrl-C gets through, the old line is still in the editor: a
+    retyped command would be appended to it, so nothing more is typed."""
+    from defib import flashdump
+    from defib.flashdump import ConsoleLost
+
+    monkeypatch.setattr(flashdump, "_CANCEL_LIMIT", 0.5)
+    transport = LosesEveryCtrlC(corrupt_once_at=5)
+    command = "sf write 0x82000000 0x50000 0x1c6f58"
+    with pytest.raises(ConsoleLost):
+        await send_command(transport, command, timeout=1.0, wait_for="# ", verify_echo=True)
+    typed = transport.all_tx_data.replace(b"\x03", b"")
+    assert b"\r" not in typed
+    assert typed == command[:6].encode()
+    assert transport.ctrl_c_sent >= 1
