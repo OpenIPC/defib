@@ -827,16 +827,35 @@ describe('createMarkerDetector', () => {
   });
 
   it('a quiet line clears the console state: markers on the next power-on count', () => {
-    const det = createMarkerDetector({ quietMs: 300 });
+    const det = createMarkerDetector({ quietMs: 100 });
     feedAll(det, Buffer.from('login: '), 0);
     const r = feedAll(det, [0x20, 0x20, 0x20, 0x20, 0x20], 1000);
     assert.equal(r.pop(), true);
   });
 
   it('a short pause inside console output does not clear it', () => {
-    const det = createMarkerDetector({ quietMs: 300 });
+    const det = createMarkerDetector({ quietMs: 100 });
     feedAll(det, Buffer.from('Linux\r\n'), 0);
-    assert.ok(!feedAll(det, Buffer.from('            '), 100).includes(true));
+    assert.ok(!feedAll(det, Buffer.from('            '), 50).includes(true));
+  });
+
+  it('a 250 ms reset pulse is quiet enough', () => {
+    const det = createMarkerDetector();
+    feedAll(det, Buffer.from('login: '), 0);
+    assert.equal(feedAll(det, [0x20, 0x20, 0x20, 0x20, 0x20], 250).pop(), true);
+  });
+
+  it('a long marker run counts even when its quiet gap was lost in a queue', () => {
+    const det = createMarkerDetector();
+    const queued = Buffer.concat([Buffer.from('login:'), Buffer.alloc(40, 0x20)]);
+    const r = feedAll(det, queued);   // all at t=0: no visible gap
+    assert.equal(r.indexOf(true), 'login:'.length + 31);
+  });
+
+  it('a console run of spaces shorter than the long run is still ignored', () => {
+    const det = createMarkerDetector();
+    const line = Buffer.concat([Buffer.from('x'), Buffer.alloc(31, 0x20), Buffer.from('y')]);
+    assert.ok(!feedAll(det, line).includes(true));
   });
 
   it('the fast-boot burst (markers, then "System startup") still enters', () => {

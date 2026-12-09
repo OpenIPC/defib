@@ -574,12 +574,15 @@ function nakHint(frame) {
 // After power-on the bootrom sends a stream of 0x20 markers and nothing else.
 // A console prints spaces too -- the stock Linux banner on a Hi3518EV300 has
 // runs of twelve (#190) -- so a run only counts when no text (printable
-// characters, CR, LF) has arrived since the line was last quiet for quietMs.
-// Mirrors HiSiliconStandard.handshake() on the CLI side.
+// characters, CR, LF) has arrived since the line was last quiet for quietMs,
+// or when it reaches longRun: the bootrom keeps streaming markers until it is
+// answered, and bytes that arrive queued can hide the quiet gap before them
+// but not their length. Mirrors HiSiliconStandard.handshake() on the CLI side.
 // ================================================================
 
-function createMarkerDetector({ count = 5, quietMs = 300 } = {}) {
+function createMarkerDetector({ count = 5, quietMs = 100, longRun = 32 } = {}) {
   let run = 0;
+  let consoleRun = 0;
   let consoleText = false;
   let lastRx = null;
   return {
@@ -589,11 +592,12 @@ function createMarkerDetector({ count = 5, quietMs = 300 } = {}) {
       lastRx = nowMs;
       if (byte === 0x00) return false;
       if (byte === 0x20) {
-        if (consoleText) return false;
+        if (consoleText) return ++consoleRun >= longRun;
         run++;
         return run >= count;
       }
       run = 0;
+      consoleRun = 0;
       if ((byte >= 0x21 && byte <= 0x7e) || byte === 0x0d || byte === 0x0a) consoleText = true;
       return false;
     },
