@@ -20,7 +20,9 @@ class EchoingPromptTransport(MockTransport):
         await super().write(data)
         for byte in data:
             if byte == 0x03:
-                # Ctrl-C used by the retry path; no echo is required.
+                # U-Boot drops the line and prints a fresh prompt.
+                self.enqueue_rx(b"<INTERRUPT>\r\nOpenIPC # ")
+                self._position = 0
                 continue
             if byte == 0x0D:
                 self.enqueue_rx(b"\r\nOpenIPC # ")
@@ -67,6 +69,9 @@ async def test_echo_mismatch_cancels_line_and_retypes_before_enter() -> None:
     assert first_ctrl_c != -1
     assert first_ctrl_c < first_cr
     assert transport.all_tx_data.endswith(command.encode("ascii") + b"\r")
+    # Cancelled with Ctrl-C alone: an Enter would run the line if the
+    # Ctrl-C were lost. Only the verified line is ever entered.
+    assert transport.all_tx_data.count(b"\r") == 1
 
 
 class NoEchoPromptTransport(MockTransport):
@@ -74,6 +79,8 @@ class NoEchoPromptTransport(MockTransport):
         await super().write(data)
         if b"\r" in data:
             self.enqueue_rx(b"\r\nOpenIPC # ")
+        if b"\x03" in data:
+            self.enqueue_rx(b"<INTERRUPT>\r\nOpenIPC # ")
 
 
 @pytest.mark.asyncio
@@ -143,3 +150,49 @@ async def test_legacy_wait_for_allows_reset_without_returned_prompt() -> None:
     )
 
     assert response == ""
+
+
+class LosesEveryCtrlC(EchoingPromptTransport):
+    """Echoes typed keys but never gets a Ctrl-C."""
+
+    async def write(self, data: bytes) -> None:
+        await super().write(data.replace(b"\x03", b""))
+        self.ctrl_c_sent = getattr(self, "ctrl_c_sent", 0) + data.count(b"\x03")
+
+
+@pytest.mark.asyncio
+async def test_an_uncleared_line_is_never_retyped_or_entered(monkeypatch) -> None:
+    """If no Ctrl-C gets through, the old line is still in the editor: a
+    retyped command would be appended to it, so nothing more is typed."""
+    from defib import flashdump
+    from defib.flashdump import ConsoleLost
+
+    monkeypatch.setattr(flashdump, "_CANCEL_LIMIT", 0.5)
+    transport = LosesEveryCtrlC(corrupt_once_at=5)
+    command = "sf write 0x82000000 0x50000 0x1c6f58"
+    with pytest.raises(ConsoleLost):
+        await send_command(transport, command, timeout=1.0, wait_for="# ", verify_echo=True)
+    typed = transport.all_tx_data.replace(b"\x03", b"")
+    assert b"\r" not in typed
+    assert typed == command[:6].encode()
+    assert transport.ctrl_c_sent >= 1
+
+
+class MainlinePromptTransport(EchoingPromptTransport):
+    """A mainline-style console: "=> " instead of "# "."""
+
+    def enqueue_rx(self, data: bytes) -> None:
+        super().enqueue_rx(data.replace(b"OpenIPC # ", b"=> "))
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_line_is_cancelled_on_a_mainline_prompt_too() -> None:
+    """Hikvision's chainload also accepts an OpenIPC U-Boot whose prompt is
+    "=> "; cancelling a line there must see that prompt come back."""
+    transport = MainlinePromptTransport(corrupt_once_at=5)
+    command = "sf write 0x82000000 0x50000 0x1c6f58"
+    response = await send_command(
+        transport, command, timeout=1.0, wait_for="=> ", verify_echo=True
+    )
+    assert "=> " in response
+    assert transport.all_tx_data.count(b"\r") == 1

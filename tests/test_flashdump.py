@@ -200,14 +200,40 @@ class TestCrc32Detection:
     """Test CRC32 command detection and parsing."""
 
     @pytest.mark.asyncio
-    async def test_crc32_probe_silence_degrades_to_unverified_dump(self):
+    async def test_an_unclear_crc32_probe_stops_the_dump(self):
+        """firmware#3101: a garbled answer is not "no crc32". Carrying on
+        unverified on a line that loses bytes would keep a corrupt image."""
         from defib.flashdump import _detect_crc32
 
-        class SilentTransport(MockTransport):
-            async def write(self, data: bytes) -> None:
-                self._tx_log.append(data)
+        transport = MockTransport({"crc32": "OpenIPC # \n"})
+        with pytest.raises(RuntimeError, match="no clear answer"):
+            await _detect_crc32(transport)
+        assert sum(b.startswith(b"crc32") for b in transport._tx_log) == 3
 
-        transport = SilentTransport()
+    @pytest.mark.asyncio
+    async def test_a_lost_crc32_probe_answer_is_asked_again(self):
+        from defib.flashdump import _detect_crc32
+
+        class LosesFirstAnswer(MockTransport):
+            lost = False
+
+            async def handle(self, data: bytes) -> None:
+                if data.startswith(b"crc32") and not self.lost:
+                    self.lost = True
+                    self._rx.extend(b"CRC3\xff\xfe")
+                    return
+                await super().handle(data)
+
+        transport = LosesFirstAnswer(
+            {"crc32": "CRC32 for 00000000 ... ffffffff ==> 00000000\nOpenIPC # "}
+        )
+        assert await _detect_crc32(transport) is True
+
+    @pytest.mark.asyncio
+    async def test_unknown_crc32_still_means_an_unverified_dump(self):
+        from defib.flashdump import _detect_crc32
+
+        transport = MockTransport({"crc32": "Unknown command 'crc32' - try 'help'\nOpenIPC # "})
         assert await _detect_crc32(transport) is False
 
 
@@ -244,9 +270,25 @@ class MockTransport:
         self._default = "OpenIPC # \n"
         self._rx = bytearray()
         self._tx_log: list[bytes] = []
+        self._line = bytearray()
 
     async def write(self, data: bytes) -> None:
-        self._tx_log.append(data)
+        """U-Boot's line editor: echo each key, run the line on Enter."""
+        for b in data:
+            if b == 0x03:
+                self._line.clear()
+                self._rx.extend(b"<INTERRUPT>\nOpenIPC # ")
+            elif b in (0x0D, 0x0A):
+                line = bytes(self._line) + b"\r"
+                self._line.clear()
+                self._rx.extend(b"\r\n")
+                self._tx_log.append(line)
+                await self.handle(line)
+            else:
+                self._line.append(b)
+                self._rx.append(b)
+
+    async def handle(self, data: bytes) -> None:
         cmd = data.decode("ascii", errors="replace").strip()
         # Match command prefix
         for prefix, response in self._responses.items():
@@ -422,9 +464,8 @@ class RamDevice(MockTransport):
         super().__init__()
         self.base, self.ram, self.flaky = base, ram, set(flaky or ())
 
-    async def write(self, data: bytes) -> None:
+    async def handle(self, data: bytes) -> None:
         import zlib
-        self._tx_log.append(data)
         parts = data.decode().split()
         if parts[:1] == ["crc32"]:
             a, n = int(parts[1], 16) - self.base, int(parts[2], 16)
@@ -487,11 +528,11 @@ class TestVerifyAndRepair:
         path = self._setup(tmp_path, ram, bytes(bad))
 
         class Broken(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"md.b"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         with pytest.raises(RuntimeError, match="0x0"):
             await verify_and_repair(Broken(self.BASE, ram), path, self.BASE, len(ram))
@@ -511,11 +552,11 @@ class TestVerifyAndRepairFailures:
         path.write_bytes(bytes(bad))
 
         class LastChunkUnreadable(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"md.b 0x82003000"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         with pytest.raises(RuntimeError, match="0x3000"):
             await verify_and_repair(
@@ -532,11 +573,11 @@ class TestVerifyAndRepairFailures:
         path.write_bytes(ram)
 
         class Mute(RamDevice):
-            async def write(self, data: bytes) -> None:
+            async def handle(self, data: bytes) -> None:
                 if data.startswith(b"crc32"):
                     self._rx.extend(b"OpenIPC # ")
                 else:
-                    await super().write(data)
+                    await super().handle(data)
 
         dev = Mute(self.BASE, ram)
         with pytest.raises(RuntimeError, match="could not be verified"):
@@ -736,3 +777,99 @@ def test_cli_dump_flash_passes_chip_to_uart_dump(monkeypatch):
     ])
     assert result.exit_code == 0, result.output
     assert seen["chip"] == "gk7201v200"
+
+
+class TestDumpOnACorruptingLine:
+    """firmware#3101: a link that flips the odd bit, both ways."""
+
+    BASE = 0x82000000
+    RAM = bytes([0xEA, 0x00, 0x04, 0x17]) * 4 + os.urandom(0x3000 - 16)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skip", [0, 1, 3])  # the sanity check, windows 0 and 2
+    async def test_a_mistyped_md_b_is_never_run(self, tmp_path, skip):
+        """A digit flipped on the way in would read another address; one
+        U-Boot may not touch aborts and resets the board."""
+        from defib.flashdump import dump_flash
+
+        class Typo(RamDevice):
+            flipped = False
+            seen = 0
+
+            async def write(self, data: bytes) -> None:
+                for b in data:
+                    if (not self.flipped and bytes(self._line) == b"md.b 0x"
+                            and b == ord("8")):
+                        if self.seen == skip:
+                            b, self.flipped = ord("0"), True
+                        self.seen += 1
+                    await super().write(bytes((b,)))
+
+        dev = Typo(self.BASE, self.RAM)
+        path = tmp_path / "dump.bin"
+        await dump_flash(dev, str(path), flash_size=len(self.RAM), ram_addr=self.BASE)
+        assert dev.flipped
+        for line in dev._tx_log:
+            if line.startswith(b"md.b"):
+                assert int(line.split()[1], 16) >= self.BASE, line
+        assert path.read_bytes() == self.RAM
+
+    @pytest.mark.asyncio
+    async def test_a_chunk_crc32_never_confirms_is_not_kept(self, tmp_path):
+        from defib.flashdump import dump_flash
+
+        class NoCrcFor0x1000(RamDevice):
+            async def handle(self, data: bytes) -> None:
+                if data.startswith(b"crc32 0x82001000 "):
+                    self._rx.extend(b"OpenIPC # ")
+                else:
+                    await super().handle(data)
+
+        path = tmp_path / "dump.bin"
+        with pytest.raises(RuntimeError, match="0x1000 never matched"):
+            await dump_flash(
+                NoCrcFor0x1000(self.BASE, self.RAM), str(path),
+                flash_size=len(self.RAM), ram_addr=self.BASE,
+            )
+        assert path.read_bytes() == self.RAM[:0x1000]
+
+
+class TestVerifyAndRepairOnACorruptingLine:
+    BASE = 0x82000000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cmd", [b"crc32", b"md.b"])
+    async def test_a_command_whose_echo_fails_once_is_retried(self, tmp_path, cmd):
+        from defib.flashdump import verify_and_repair
+
+        ram = os.urandom(0x2000)
+        bad = bytearray(ram)
+        bad[0x1010] ^= 1
+        path = tmp_path / "dump.bin"
+        path.write_bytes(bytes(bad))
+
+        class GarblesOnce(RamDevice):
+            """Echoes the first ``cmd`` wrong on every one of the echo
+            writer's attempts, so the writer itself gives up once."""
+            attempts = 0
+
+            @property
+            def done(self) -> bool:
+                return self.attempts > 8
+
+            async def write(self, data: bytes) -> None:
+                for b in data:
+                    if not self._line and b == cmd[0]:
+                        self.attempts += 1
+                    if (not self.done and bytes(self._line + bytes((b,))).startswith(cmd[:1])
+                            and b not in (3, 13)):
+                        self._line.append(b)
+                        self._rx.append(ord("?"))  # typed in, echoed wrong
+                        continue
+                    await super().write(bytes((b,)))
+
+        dev = GarblesOnce(self.BASE, ram)
+        fixed = await verify_and_repair(dev, str(path), self.BASE, len(ram))
+        assert dev.done
+        assert fixed == 1
+        assert path.read_bytes() == ram
