@@ -127,6 +127,9 @@ class TestCV6xxBootImages:
     def test_variant_selects_the_matching_image(self):
         assert asset_name("hi3516cv610:00g") == "boot-hi3516cv610-00g-nor.bin"
         assert asset_name("hi3516cv610:20s") == "boot-hi3516cv610-20s-nor.bin"
+        assert (
+            asset_name("hi3516cv610:00s-qfn128") == "boot-hi3516cv610-00s-qfn128-nor.bin"
+        )
         assert asset_name("hi3519dv500:dmebpro") == "boot-hi3519dv500-dmebpro-nor.bin"
 
     def test_ambiguous_chip_is_not_resolved(self):
