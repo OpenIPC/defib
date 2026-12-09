@@ -159,19 +159,55 @@ class TestFastBootRecovery:
         which pollutes the buffer and prevents bootrom detection.
         """
         transport = MockTransport(flush_clears_buffer=True)
+        transport.enqueue_rx(b"shell output\r\n")
 
-        # Running device sends shell output, then bootrom pattern
-        # (no timeout gap = device never went silent = no flooding)
-        transport.enqueue_rx(b"shell output\r\n" + b"\x20" * 5)
+        async def bootrom_after_gap():
+            await asyncio.sleep(0.05)
+            transport.enqueue_rx(b"\x20" * 5)
 
-        protocol = HiSiliconStandard()
-        result = await protocol.handshake(transport)
-
+        task = asyncio.create_task(bootrom_after_gap())
+        result = await HiSiliconStandard().handshake(transport)
+        await task
         assert result.success
-        # 0xAA should only appear once (the final ACK after 5x 0x20),
-        # NOT during the "shell output" phase
-        tx = transport.all_tx_data
-        assert tx == b"\xaa"
+        # The text got no lone ACK; the only 0xAA is the flood that starts
+        # once the line goes quiet (MockTransport's timeouts are instant).
+        assert b"\xaa" not in transport.tx_log
+        assert all(set(w) == {0xAA} and len(w) == 64 for w in transport.tx_log)
+
+    @pytest.mark.asyncio
+    async def test_console_spaces_are_not_bootrom_markers(self):
+        """The stock Linux banner on a Hi3518EV300 has runs of twelve spaces
+        (#190). Spaces that follow console text without a quiet line in
+        between are console output: no 0xAA, no "Boot mode entered"."""
+        transport = MockTransport(flush_clears_buffer=True)
+        banner = (
+            b"mmcblk0: p1\r\n\r\n"
+            b"            _ _ _ _ _ _ _ _ _ _ _ _\r\n"
+            b"            \\  _  _   _  _ _ ___\r\n"
+        )
+        transport.enqueue_rx(banner)
+        protocol = HiSiliconStandard()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(protocol.handshake(transport), timeout=0.3)
+        # No lone handshake ACK. (Once the line goes quiet the manual mode
+        # starts its 64-byte 0xAA flood for the next power-on, as before.)
+        assert b"\xaa" not in transport.tx_log
+
+    @pytest.mark.asyncio
+    async def test_markers_after_quiet_line_count_again(self):
+        """After console text, a quiet line (power-off) clears the text state:
+        the bootrom's markers on the next power-on are accepted."""
+        transport = MockTransport(flush_clears_buffer=True)
+        transport.enqueue_rx(b"login: ")
+
+        async def power_cycle():
+            await asyncio.sleep(0.05)
+            transport.enqueue_rx(b"\x20" * 5)
+
+        task = asyncio.create_task(power_cycle())
+        result = await HiSiliconStandard().handshake(transport)
+        await task
+        assert result.success
 
     @pytest.mark.asyncio
     async def test_continuous_ack_sends_aa_before_bootrom(self):

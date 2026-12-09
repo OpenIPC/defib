@@ -14,6 +14,7 @@ Protocol flow:
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable
 
 from defib.protocol.base import BootProtocol
@@ -40,6 +41,11 @@ logger = logging.getLogger(__name__)
 BOOTMODE_MARKER = b"\x20"
 BOOTMODE_COUNT = 5
 BOOTMODE_ACK = b"\xaa"
+# The bootrom's markers are the first thing on the line after power-on. A
+# console prints spaces too -- the stock Linux banner on a Hi3518EV300 has
+# runs of twelve (#190) -- so a marker run only counts when no text has
+# arrived since the line was last quiet this long.
+CONSOLE_QUIET_S = 0.3
 MAX_INIT_READS = 30  # Only used by tests; interactive mode loops forever
 
 FRAME_SEND_RETRIES_SHORT = 16
@@ -134,6 +140,12 @@ class HiSiliconStandard(BootProtocol):
         # ~100 ms catch window even with TCP/RFC 2217 round-trip latency.
         BURST = b"\xaa" * 64
 
+        # Text (printable, CR, LF) seen since the line was last quiet: any
+        # 0x20 run that follows is console output, not bootrom markers.
+        console_text = False
+        console_run = 0
+        last_rx = time.monotonic()
+
         while True:
             if flooding:
                 await transport.write(BURST)
@@ -141,6 +153,9 @@ class HiSiliconStandard(BootProtocol):
             try:
                 byte = await transport.read(1, timeout=0.05 if flooding else 1.0)
             except TransportTimeout:
+                # A timed-out read in the 1 s mode is a quiet line by itself.
+                if not flooding or time.monotonic() - last_rx >= CONSOLE_QUIET_S:
+                    console_text = False
                 if not flooding and ever_saw_data:
                     # Was getting data, now silence — device powered off.
                     # Start flooding 0xAA so bootrom sees it on next boot.
@@ -148,11 +163,22 @@ class HiSiliconStandard(BootProtocol):
                     flooding = True
                 continue
 
+            now = time.monotonic()
+            if now - last_rx >= CONSOLE_QUIET_S:
+                console_text = False
+            last_rx = now
+
             if byte == b"\x00":
                 continue
 
             ever_saw_data = True
 
+            if byte == BOOTMODE_MARKER and console_text:
+                console_run += 1
+                if console_run == BOOTMODE_COUNT:
+                    logger.debug("handshake: ignoring a run of spaces in console text")
+                continue
+            console_run = 0
             if byte == BOOTMODE_MARKER:
                 counter += 1
                 total_markers += 1
@@ -161,6 +187,8 @@ class HiSiliconStandard(BootProtocol):
             else:
                 logger.debug("handshake: unexpected byte 0x%02X (counter reset)", byte[0])
                 counter = 0
+                if 0x21 <= byte[0] <= 0x7E or byte in (b"\r", b"\n"):
+                    console_text = True
 
             if counter >= BOOTMODE_COUNT:
                 logger.debug(

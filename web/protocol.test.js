@@ -802,3 +802,46 @@ describe('frame replies', () => {
     assert.doesNotMatch(FRAME_TEXT_HINT, /flash/);
   });
 });
+
+describe('createMarkerDetector', () => {
+  const { createMarkerDetector } = require('./protocol.js');
+  const feedAll = (det, bytes, t0 = 0, stepMs = 0) =>
+    Array.from(bytes).map((b, i) => det.feed(b, t0 + i * stepMs));
+
+  it('five bootrom markers after power-on enter boot mode', () => {
+    const det = createMarkerDetector();
+    const r = feedAll(det, [0x20, 0x20, 0x20, 0x20, 0x20]);
+    assert.deepEqual(r, [false, false, false, false, true]);
+  });
+
+  it('NULs between markers are ignored', () => {
+    const det = createMarkerDetector();
+    assert.equal(feedAll(det, [0x00, 0x20, 0x20, 0x00, 0x20, 0x20, 0x20]).pop(), true);
+  });
+
+  it('spaces inside console text are not markers (#190 Linux banner)', () => {
+    const det = createMarkerDetector();
+    const banner = Buffer.from('mmcblk0: p1\r\n\r\n            _ _ _ _\r\n            \\  _  _\r\n');
+    assert.ok(!feedAll(det, banner).includes(true));
+    assert.equal(det.inConsoleText, true);
+  });
+
+  it('a quiet line clears the console state: markers on the next power-on count', () => {
+    const det = createMarkerDetector({ quietMs: 300 });
+    feedAll(det, Buffer.from('login: '), 0);
+    const r = feedAll(det, [0x20, 0x20, 0x20, 0x20, 0x20], 1000);
+    assert.equal(r.pop(), true);
+  });
+
+  it('a short pause inside console output does not clear it', () => {
+    const det = createMarkerDetector({ quietMs: 300 });
+    feedAll(det, Buffer.from('Linux\r\n'), 0);
+    assert.ok(!feedAll(det, Buffer.from('            '), 100).includes(true));
+  });
+
+  it('the fast-boot burst (markers, then "System startup") still enters', () => {
+    const det = createMarkerDetector();
+    assert.ok(feedAll(det, Buffer.concat([Buffer.alloc(25, 0x20),
+      Buffer.from('\n\r\nSystem startup\r\n')])).includes(true));
+  });
+});
