@@ -1333,6 +1333,23 @@ async def dump_flash(
 # one (10 Mbit half duplex, retransmits) on top of a floor for small flashes.
 TFTPPUT_MIN_TIMEOUT = 60.0
 TFTPPUT_BYTES_PER_SECOND = 200 * 1024
+# U-Boot's TFTP timer (tftptimeout, 5 s by default). Up to 2022.10 at least,
+# tftpput arms it once and never on an ACK, so it goes off every 5 s of a
+# healthy upload and gives up after tftptimeoutcountmax (10) of them: any
+# upload past about 55 s fails with "Retry count exceeded". Each 16-bit
+# block-number wrap clears the count, too seldom to help.
+UBOOT_TFTP_TIMER = 5.0
+
+
+def _tftpput_timeout(size: int) -> float:
+    """How long defib waits for an upload of ``size`` bytes."""
+    return TFTPPUT_MIN_TIMEOUT + size / TFTPPUT_BYTES_PER_SECOND
+
+
+def _tftp_timeout_count_max(size: int) -> int:
+    """A tftptimeoutcountmax that lets a ``size``-byte tftpput run as long as
+    defib waits for it, timer firings on a healthy link included."""
+    return int(_tftpput_timeout(size) / UBOOT_TFTP_TIMER) + 10
 
 
 def _upload_name() -> str:
@@ -1474,6 +1491,10 @@ async def dump_flash_tftp(
         settings["ipaddr"] = device_ip
     if tftp_port != 69:
         settings["tftpdstp"] = str(tftp_port)
+    # Ignored by a U-Boot built without CONFIG_NET_TFTP_VARS.
+    settings.setdefault(
+        "tftptimeoutcountmax", str(_tftp_timeout_count_max(max(n for _, n in parts))),
+    )
 
     # Every 64 KiB: a callback per 1468-byte block floods a terminal.
     reported = -1
@@ -1527,7 +1548,7 @@ async def dump_flash_tftp(
                     await _set_uboot_env(transport, settings)
                 if on_log:
                     on_log(f"tftpput to {server_ip}:{tftp_port}...")
-                timeout = TFTPPUT_MIN_TIMEOUT + n / TFTPPUT_BYTES_PER_SECOND
+                timeout = _tftpput_timeout(n)
                 data, console = await _tftpput(
                     transport, proto, name,
                     f"tftpput 0x{ram_addr:x} 0x{n:x} {name}", timeout,

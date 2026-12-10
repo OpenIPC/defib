@@ -15,7 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from defib.flashdump import dump_flash_tftp
+from defib.flashdump import (
+    UBOOT_TFTP_TIMER,
+    _tftp_timeout_count_max,
+    _tftpput_timeout,
+    dump_flash_tftp,
+)
 from defib.transport.base import Transport, TransportTimeout
 
 PROMPT = b"OpenIPC # "
@@ -179,3 +184,21 @@ async def test_no_tftpput_fails_fast(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="No upload arrived"):
         await _dump(fake, tmp_path / "dump.bin")
     assert loop.time() - start < 15
+
+
+async def test_uboot_may_time_out_for_as_long_as_defib_waits(tmp_path: Path) -> None:
+    # tftpput's timer goes off every 5 s of even a healthy upload, and U-Boot
+    # gives up after tftptimeoutcountmax of them (10 by default: about 55 s).
+    fake = FakeUBoot(_flash())
+    await _dump(fake, tmp_path / "dump.bin")
+    assert int(fake.env["tftptimeoutcountmax"]) * UBOOT_TFTP_TIMER >= _tftpput_timeout(
+        len(fake.flash)
+    )
+    # A 128 MiB NAND at 200 KiB/s takes about 11 minutes.
+    assert _tftp_timeout_count_max(128 << 20) * UBOOT_TFTP_TIMER >= 128 * 1024 / 200
+
+
+async def test_a_tftptimeoutcountmax_given_is_kept(tmp_path: Path) -> None:
+    fake = FakeUBoot(_flash())
+    await _dump(fake, tmp_path / "dump.bin", env={"tftptimeoutcountmax": "7"})
+    assert fake.env["tftptimeoutcountmax"] == "7"
