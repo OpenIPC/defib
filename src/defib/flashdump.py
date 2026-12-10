@@ -1339,6 +1339,8 @@ TFTPPUT_BYTES_PER_SECOND = 200 * 1024
 # upload past about 55 s fails with "Retry count exceeded". Each 16-bit
 # block-number wrap clears the count, too seldom to help.
 UBOOT_TFTP_TIMER = 5.0
+# U-Boot raises a tftptimeout below this to it.
+UBOOT_TFTP_TIMER_MIN = 1.0
 
 
 def _tftpput_timeout(size: int) -> float:
@@ -1346,10 +1348,23 @@ def _tftpput_timeout(size: int) -> float:
     return TFTPPUT_MIN_TIMEOUT + size / TFTPPUT_BYTES_PER_SECOND
 
 
-def _tftp_timeout_count_max(size: int) -> int:
+def _tftp_timeout_count_max(size: int, timer: float = UBOOT_TFTP_TIMER) -> int:
     """A tftptimeoutcountmax that lets a ``size``-byte tftpput run as long as
-    defib waits for it, timer firings on a healthy link included."""
-    return int(_tftpput_timeout(size) / UBOOT_TFTP_TIMER) + 10
+    defib waits for it, with U-Boot's timer going off every ``timer`` seconds
+    on a healthy link."""
+    return int(_tftpput_timeout(size) / max(timer, UBOOT_TFTP_TIMER_MIN)) + 10
+
+
+def _tftp_timer_seconds(value: str | None) -> float:
+    """U-Boot's TFTP timer interval for a tftptimeout value (milliseconds),
+    or the default when it is unset or not a number."""
+    if not value:
+        return UBOOT_TFTP_TIMER
+    try:
+        ms = int(value.strip(), 10)
+    except ValueError:
+        return UBOOT_TFTP_TIMER
+    return max(ms / 1000, UBOOT_TFTP_TIMER_MIN)
 
 
 def _upload_name() -> str:
@@ -1415,16 +1430,38 @@ async def _tftpput(
                 # Let a retrying client finish printing before reporting.
                 if b"# " not in console[-128:]:
                     console.extend(await _read_until_prompt(transport, timeout=5.0))
+                if not _ends_at_prompt(console):
+                    console.extend(await _stop_tftpput(transport))
                 return None, console.decode("ascii", errors="replace")
         data = upload.result()
     finally:
         if not upload.done():
             upload.cancel()
+    if data is None:
+        # defib stopped waiting, but U-Boot may go on retrying for as long
+        # as tftptimeoutcountmax lets it; stop it, so the board is ready for
+        # a retry.
+        console.extend(await _stop_tftpput(transport))
+        return None, console.decode("ascii", errors="replace")
     # U-Boot prints its summary and prompt after the last ACK; that may have
     # been read already, while the upload was being marked complete.
     if b"# " not in console[-128:]:
         console.extend(await _read_until_prompt(transport, timeout=10.0))
     return data, console.decode("ascii", errors="replace")
+
+
+async def _stop_tftpput(transport: Transport) -> bytes:
+    """Ctrl-C a tftpput still running (U-Boot's net loop checks for it) and
+    get the prompt back. Returns a note for the error message if it did not
+    come back."""
+    try:
+        await _quiet_console(transport, limit=15.0)
+    except ConsoleLost:
+        return (
+            b"\n[defib: U-Boot did not return to its prompt after Ctrl-C and may "
+            b"still be busy; power-cycle the board before retrying]"
+        )
+    return b""
 
 
 async def dump_flash_tftp(
@@ -1474,9 +1511,13 @@ async def dump_flash_tftp(
     if on_log:
         on_log(f"RAM staging address: 0x{ram_addr:08x}")
 
+    if flash_size is not None and flash_size <= 0:
+        raise ValueError(f"Flash size must be positive, not {flash_size}")
     flash_size, nand = await probe_flash(
         transport, ram_addr, flash_size, on_log, boot_log=boot_log,
     )
+    if flash_size <= 0:
+        raise RuntimeError(f"Flash size {flash_size} is not usable")
     # NOR goes up in one piece. NAND may be bigger than the RAM below
     # U-Boot, so it goes up in windows, each read, checked and sent alone.
     window = flash_size
@@ -1492,9 +1533,13 @@ async def dump_flash_tftp(
     if tftp_port != 69:
         settings["tftpdstp"] = str(tftp_port)
     # Ignored by a U-Boot built without CONFIG_NET_TFTP_VARS.
-    settings.setdefault(
-        "tftptimeoutcountmax", str(_tftp_timeout_count_max(max(n for _, n in parts))),
-    )
+    if "tftptimeoutcountmax" not in settings:
+        timer = settings.get("tftptimeout")
+        if timer is None:
+            timer = await _uboot_env_value(transport, "tftptimeout")
+        settings["tftptimeoutcountmax"] = str(
+            _tftp_timeout_count_max(max(n for _, n in parts), _tftp_timer_seconds(timer)),
+        )
 
     # Every 64 KiB: a callback per 1468-byte block floods a terminal.
     reported = -1
@@ -1582,6 +1627,14 @@ async def dump_flash_tftp(
         what = "every part" if len(parts) > 1 else "the device"
         on_log(f"CRC32 {image_crc:08x}; each upload matched {what}")
     return flash_size
+
+
+async def _uboot_env_value(transport: Transport, key: str) -> str | None:
+    """``key``'s value in U-Boot's environment, or None when it is unset."""
+    from defib.uboot_env import parse_printenv_value
+
+    reply = await send_command(transport, f"printenv {key}", timeout=3.0, wait_for="# ")
+    return parse_printenv_value(reply, key)
 
 
 async def _set_uboot_env(transport: Transport, settings: dict[str, str]) -> None:

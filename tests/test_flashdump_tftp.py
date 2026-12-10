@@ -63,7 +63,7 @@ class FakeUBoot(Transport):
     """An OpenIPC U-Boot console with sf, crc32, env and tftpput."""
 
     def __init__(self, flash: bytes, *, has_tftpput: bool = True,
-                 corrupt_upload: bool = False) -> None:
+                 corrupt_upload: bool = False, silent_tftpput: bool = False) -> None:
         self.flash = flash
         self.ram: dict[int, bytes] = {}
         self.env: dict[str, str] = {}
@@ -71,6 +71,10 @@ class FakeUBoot(Transport):
         self.line = bytearray()
         self.has_tftpput = has_tftpput
         self.corrupt_upload = corrupt_upload
+        # tftpput sends nothing and runs until Ctrl-C, as a U-Boot retrying
+        # an unreachable server does.
+        self.silent_tftpput = silent_tftpput
+        self.busy = False
         self.commands: list[str] = []
         self.tasks: list[asyncio.Task[None]] = []
 
@@ -94,7 +98,11 @@ class FakeUBoot(Transport):
                 self._run(cmd)
             elif b == 0x03:
                 self.line.clear()
-                self.rx += b"<INTERRUPT>\r\n" + PROMPT
+                if self.busy:
+                    self.busy = False
+                    self.rx += b"\r\nAbort\r\n" + PROMPT
+                else:
+                    self.rx += b"<INTERRUPT>\r\n" + PROMPT
             else:
                 self.line.append(b)
                 self.rx.append(b)
@@ -116,6 +124,9 @@ class FakeUBoot(Transport):
             self.env[argv[1]] = " ".join(argv[2:])
         elif argv[0] == "printenv":
             out = f"{argv[1]}={self.env[argv[1]]}\r\n" if argv[1] in self.env else ""
+        elif argv[0] == "tftpput" and self.silent_tftpput:
+            self.busy = True
+            return
         elif argv[0] == "tftpput" and self.has_tftpput:
             data = self.ram[int(argv[1], 16)][: int(argv[2], 16)]
             if self.corrupt_upload:
@@ -202,3 +213,39 @@ async def test_a_tftptimeoutcountmax_given_is_kept(tmp_path: Path) -> None:
     fake = FakeUBoot(_flash())
     await _dump(fake, tmp_path / "dump.bin", env={"tftptimeoutcountmax": "7"})
     assert fake.env["tftptimeoutcountmax"] == "7"
+
+
+async def test_the_count_follows_a_shorter_tftp_timer(tmp_path: Path) -> None:
+    fake = FakeUBoot(_flash())
+    await _dump(fake, tmp_path / "dump.bin", env={"tftptimeout": "1000"})
+    assert int(fake.env["tftptimeoutcountmax"]) >= _tftpput_timeout(len(fake.flash))
+
+
+async def test_the_count_follows_the_boards_own_tftp_timer(tmp_path: Path) -> None:
+    fake = FakeUBoot(_flash())
+    fake.env["tftptimeout"] = "2000"
+    await _dump(fake, tmp_path / "dump.bin")
+    assert int(fake.env["tftptimeoutcountmax"]) * 2.0 >= _tftpput_timeout(len(fake.flash))
+    assert int(fake.env["tftptimeoutcountmax"]) > _tftp_timeout_count_max(len(fake.flash))
+
+
+async def test_a_tftpput_defib_gave_up_on_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("defib.flashdump.TFTPPUT_MIN_TIMEOUT", 0.5)
+    fake = FakeUBoot(_flash(), silent_tftpput=True)
+    with pytest.raises(RuntimeError, match="No upload arrived"):
+        await _dump(fake, tmp_path / "dump.bin")
+    assert not fake.busy  # back at the prompt, ready for a retry
+
+
+@pytest.mark.parametrize("size", [0, -0x10000])
+async def test_a_nonpositive_size_is_refused(tmp_path: Path, size: int) -> None:
+    fake = FakeUBoot(_flash())
+    with pytest.raises(ValueError, match="must be positive"):
+        await dump_flash_tftp(
+            fake, str(tmp_path / "dump.bin"), server_ip="127.0.0.1",
+            tftp_port=_free_udp_port(), bind_addr="127.0.0.1",
+            flash_size=size, ram_addr=RAM,
+        )
+    assert not fake.commands
