@@ -25,12 +25,25 @@ class FakeUBoot:
     def __init__(self) -> None:
         self.commands: list[str] = []
         self._rx = bytearray()
+        self._line = bytearray()
 
     async def write(self, data: bytes) -> None:
-        if data == b"\x03":
-            self._rx.extend(b"OpenIPC # ")
-            return
-        cmd = data.decode("ascii", errors="replace").strip()
+        # U-Boot's line editor: echo each byte, run the line on Enter, drop
+        # it on Ctrl-C. Flash writes are typed byte by byte and checked
+        # against this echo.
+        for byte in data:
+            if byte == 0x03:
+                self._line.clear()
+                self._rx.extend(b"OpenIPC # ")
+            elif byte in (0x0D, 0x0A):
+                if self._line:
+                    self._run(self._line.decode("ascii", errors="replace").strip())
+                    self._line.clear()
+            else:
+                self._line.append(byte)
+                self._rx.append(byte)
+
+    def _run(self, cmd: str) -> None:
         self.commands.append(cmd)
         if cmd.startswith("ping"):
             reply = "host 10.0.0.1 is alive\n"
@@ -38,7 +51,7 @@ class FakeUBoot:
             reply = "Bytes transferred = 4096 (1000 hex)\ndone\n"
         else:
             reply = ""
-        self._rx.extend((reply + "OpenIPC # ").encode())
+        self._rx.extend(("\r\n" + reply + "OpenIPC # ").encode())
 
     async def read(self, size: int, timeout: float | None = None) -> bytes:
         data = bytes(self._rx[:size])
