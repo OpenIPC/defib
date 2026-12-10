@@ -293,6 +293,31 @@ async def write_uboot_line_with_echo_verify(
     )
 
 
+# Commands that change flash. A byte corrupted on the wire must not run as a
+# different offset or length, so these are always entered echo-verified,
+# whatever the caller asked for (#148: an H5SVX-50PSD-V2 on Windows received
+# "sf write"/"sf read" with one byte's high bit set -- harmless only because
+# it hit the command name, so U-Boot printed its usage).
+#
+# The echo is checked after each byte has reached U-Boot, so a byte that
+# arrived as CR or LF would run the line typed so far before the mismatch is
+# seen. None of the bytes these commands are built from -- lowercase letters,
+# digits, "x", ".", "_" and space -- is one bit away from CR (0x0D) or LF
+# (0x0A); "-" (0x2D) and "M" (0x4D) are, and do not occur in them
+# (test_flash_command_bytes_cannot_flip_to_enter).
+_FLASH_CHANGING_COMMAND = re.compile(
+    r"^\s*(?:(?:sf|nand)\s+(?:erase|write|update)"
+    r"|ubi\s+(?:create|write|remove)"
+    r"|mmc\s+(?:erase|write))\b"
+)
+
+
+def changes_flash(cmd: str) -> bool:
+    """True for a U-Boot command that erases or writes flash: sf/nand
+    erase, write or update, ubi create, write or remove, mmc erase or write."""
+    return _FLASH_CHANGING_COMMAND.match(cmd) is not None
+
+
 async def send_command(
     transport: Transport,
     cmd: str,
@@ -312,6 +337,9 @@ async def send_command(
     deadline expired. Keep that behavior by default because dump/restore probes
     use timeout as capability information. Installer writes opt into strict prompt
     completion with ``require_prompt=True``.
+
+    A command that erases or writes flash (``changes_flash``) is always
+    echo-verified.
     """
     # Clear any pending input.
     try:
@@ -323,7 +351,7 @@ async def send_command(
 
     logger.debug("UART CMD: %r", cmd)
 
-    if verify_echo:
+    if verify_echo or changes_flash(cmd):
         await write_uboot_line_with_echo_verify(transport, cmd)
     else:
         await transport.write((cmd + "\r").encode("ascii"))

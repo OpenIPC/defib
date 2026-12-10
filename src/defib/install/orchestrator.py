@@ -68,7 +68,7 @@ async def run_install(request: InstallRequest) -> None:
         supports_nor_split,
         uses_ubi_nand,
     )
-    from defib.flashdump import get_ram_staging_addr, send_command
+    from defib.flashdump import ConsoleLost, get_ram_staging_addr, send_command
     from defib.network.ip_manager import list_interfaces_async, temporary_ip
     from defib.network.tftp_server import (
         DEFAULT_BLOCKSIZE,
@@ -742,6 +742,14 @@ async def run_install(request: InstallRequest) -> None:
                         wait_for="# ",
                         verify_echo=verify_shell_echo,
                         require_prompt=True,
+                    )
+                except ConsoleLost as exc:
+                    # Echo verification cancelled a line and no clean prompt
+                    # came back: the old line may still be in the editor, so
+                    # no fallback command may be typed after it, optional or
+                    # not.
+                    await close_and_fail(
+                        f"U-Boot console lost while running {cmd!r}: {exc}"
                     )
                 except TransportError as exc:
                     if allow_failure:

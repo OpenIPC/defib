@@ -25,12 +25,33 @@ class FakeUBoot:
     def __init__(self) -> None:
         self.commands: list[str] = []
         self._rx = bytearray()
+        self._line = bytearray()
+        self.closed = False
+        # Echo this line prefix wrongly, every time (a link that always
+        # corrupts it).
+        self.garble_prefix: bytes | None = None
 
     async def write(self, data: bytes) -> None:
-        if data == b"\x03":
-            self._rx.extend(b"OpenIPC # ")
-            return
-        cmd = data.decode("ascii", errors="replace").strip()
+        # U-Boot's line editor: echo each byte, run the line on Enter, drop
+        # it on Ctrl-C. Flash writes are typed byte by byte and checked
+        # against this echo.
+        for byte in data:
+            if byte == 0x03:
+                self._line.clear()
+                self._rx.extend(b"OpenIPC # ")
+            elif byte in (0x0D, 0x0A):
+                if self._line:
+                    self._run(self._line.decode("ascii", errors="replace").strip())
+                    self._line.clear()
+            else:
+                self._line.append(byte)
+                garble = (
+                    self.garble_prefix is not None
+                    and bytes(self._line) == self.garble_prefix
+                )
+                self._rx.append(byte | 0x80 if garble else byte)
+
+    def _run(self, cmd: str) -> None:
         self.commands.append(cmd)
         if cmd.startswith("ping"):
             reply = "host 10.0.0.1 is alive\n"
@@ -38,7 +59,7 @@ class FakeUBoot:
             reply = "Bytes transferred = 4096 (1000 hex)\ndone\n"
         else:
             reply = ""
-        self._rx.extend((reply + "OpenIPC # ").encode())
+        self._rx.extend(("\r\n" + reply + "OpenIPC # ").encode())
 
     async def read(self, size: int, timeout: float | None = None) -> bytes:
         data = bytes(self._rx[:size])
@@ -55,7 +76,7 @@ class FakeUBoot:
         pass
 
     async def close(self) -> None:
-        pass
+        self.closed = True
 
 
 @pytest.fixture
@@ -81,7 +102,7 @@ def uboot(monkeypatch: pytest.MonkeyPatch) -> FakeUBoot:
     return console
 
 
-def _restore(tmp_path: Path, chip: str) -> None:
+def _restore(tmp_path: Path, chip: str, *, exit_code: int = 0) -> str:
     dump = tmp_path / "dump"
     dump.mkdir()
     (dump / "mtd0").write_bytes(b"\x15\x05\x00\xea" * 1024)
@@ -94,7 +115,8 @@ def _restore(tmp_path: Path, chip: str) -> None:
         "--uboot", str(uboot_bin), "--flash-type", "nor",
         "--host-ip", "10.0.0.1", "--device-ip", "10.0.0.2",
     ])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == exit_code, result.output
+    return result.output
 
 
 @pytest.mark.parametrize(
@@ -112,3 +134,17 @@ def test_restore_stages_in_chip_dram(
     assert [c.split()[2] for c in writes] == [f"0x{staging:x}"] * 2
     # Boot partition still goes last.
     assert writes[-1].split()[3] == "0x0"
+
+
+def test_restore_stops_and_closes_the_port_when_a_write_never_echoes(
+    tmp_path: Path, uboot: FakeUBoot,
+) -> None:
+    # Every "sf erase" reaches U-Boot changed (#148's fault, on every try):
+    # restore must give up with an error and the port closed, and never run
+    # an erase or write U-Boot did not echo back intact.
+    uboot.garble_prefix = b"sf e"
+    output = _restore(tmp_path, "hi3516ev300", exit_code=1)
+
+    assert "echo verification failed" in " ".join(output.split())
+    assert uboot.closed
+    assert not [c for c in uboot.commands if c.startswith(("sf erase", "sf write"))]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from defib.flashdump import send_command
+from defib.flashdump import changes_flash, send_command
 from defib.transport.base import TransportTimeout
 from defib.transport.mock import MockTransport
 
@@ -72,6 +72,102 @@ async def test_echo_mismatch_cancels_line_and_retypes_before_enter() -> None:
     # Cancelled with Ctrl-C alone: an Enter would run the line if the
     # Ctrl-C were lost. Only the verified line is ever entered.
     assert transport.all_tx_data.count(b"\r") == 1
+
+
+class HighBitOnceTransport(EchoingPromptTransport):
+    """The #148 fault: one byte reaches U-Boot with its high bit set."""
+
+    def __init__(self, *, corrupt_once_at: int) -> None:
+        super().__init__()
+        self.flip_at = corrupt_once_at
+        self.flipped = False
+        self.ran: list[bytes] = []
+        self._line = bytearray()
+
+    async def write(self, data: bytes) -> None:
+        for byte in data:
+            if byte == 0x03:
+                self._line.clear()
+            elif byte == 0x0D:
+                self.ran.append(bytes(self._line))
+                self._line.clear()
+            else:
+                if not self.flipped and len(self._line) == self.flip_at:
+                    self.flipped = True
+                    byte |= 0x80
+                self._line.append(byte)
+            await MockTransport.write(self, bytes((byte,)))
+            if byte == 0x03:
+                self.enqueue_rx(b"<INTERRUPT>\r\nOpenIPC # ")
+            elif byte == 0x0D:
+                self.enqueue_rx(b"\r\nOpenIPC # ")
+            else:
+                self.enqueue_rx(bytes((byte,)))
+
+
+@pytest.mark.asyncio
+async def test_flash_write_is_echo_verified_even_when_not_requested() -> None:
+    # "sf write" arrived as "sf wri\xf4e" on an H5SVX-50PSD-V2 (#148). Had
+    # the byte been in the offset instead, the line would have run.
+    transport = HighBitOnceTransport(corrupt_once_at=6)
+    command = "sf write 0x42000000 0x0 0x40000"
+
+    response = await send_command(transport, command, timeout=1.0, wait_for="# ")
+
+    assert "OpenIPC # " in response
+    # U-Boot ran exactly one line, and it was the intended one.
+    assert transport.ran == [command.encode("ascii")]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("sf erase 0x0 0x40000", True),
+        ("sf write 0x42000000 0x0 0x40000", True),
+        ("sf update 0x42000000 0x0 0x40000", True),
+        ("nand erase 0x0 0x100000", True),
+        ("nand write 0x42000000 0x0 0x800", True),
+        ("  sf write 0x42000000 0x0 0x40000", True),
+        ("sf read 0x42000000 0x0 0x40000", False),
+        ("sf probe 0", False),
+        ("nand read 0x42000000 0x0 0x800", False),
+        ("tftpboot 0x42000000 firmware.bin", False),
+        ("setenv sf_write 1", False),
+        ("nand erase.part ubi", True),
+        ("ubi create rootfs", True),
+        ("ubi write 0x42000000 rootfs 0x800000", True),
+        ("ubi remove rootfs", True),
+        ("ubi part ubi", False),
+        ("mmc erase 0x800 0x1000", True),
+        ("mmc write 0x42000000 0x800 0x1000", True),
+        ("mmc read 0x42000000 0x800 0x1000", False),
+    ],
+)
+def test_changes_flash(command: str, expected: bool) -> None:
+    assert changes_flash(command) is expected
+
+
+def _one_bit_from(target: int) -> set[int]:
+    return {target ^ (1 << bit) for bit in range(8)}
+
+
+def test_flash_command_bytes_cannot_flip_to_enter() -> None:
+    # Echo verification sees a corrupted byte only after U-Boot has it. One
+    # that arrived as CR or LF would run the line so far -- "nand erase"
+    # alone erases the whole chip -- so no byte defib types in a flash
+    # command may be a single bit flip away from either.
+    enter_neighbours = _one_bit_from(0x0D) | _one_bit_from(0x0A)
+    alphabet = set(b"abcdefghijklmnopqrstuvwxyz0123456789._ ")
+    assert not alphabet & enter_neighbours
+    for command in (
+        "sf erase 0x0 0x40000",
+        "sf write 0x42000000 0x0 0x40000",
+        "nand erase.part ubi",
+        "nand write 0x42000000 0x100000 0x800",
+        "ubi write 0x42000000 rootfs_data 0x800000",
+        "mmc write 0x42000000 0x800 0x1000",
+    ):
+        assert set(command.encode("ascii")) <= alphabet, command
 
 
 class NoEchoPromptTransport(MockTransport):
