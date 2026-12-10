@@ -298,11 +298,23 @@ async def write_uboot_line_with_echo_verify(
 # whatever the caller asked for (#148: an H5SVX-50PSD-V2 on Windows received
 # "sf write"/"sf read" with one byte's high bit set -- harmless only because
 # it hit the command name, so U-Boot printed its usage).
-_FLASH_CHANGING_COMMAND = re.compile(r"^\s*(?:sf|nand)\s+(?:erase|write|update)\b")
+#
+# The echo is checked after each byte has reached U-Boot, so a byte that
+# arrived as CR or LF would run the line typed so far before the mismatch is
+# seen. None of the bytes these commands are built from -- lowercase letters,
+# digits, "x", ".", "_" and space -- is one bit away from CR (0x0D) or LF
+# (0x0A); "-" (0x2D) and "M" (0x4D) are, and do not occur in them
+# (test_flash_command_bytes_cannot_flip_to_enter).
+_FLASH_CHANGING_COMMAND = re.compile(
+    r"^\s*(?:(?:sf|nand)\s+(?:erase|write|update)"
+    r"|ubi\s+(?:create|write|remove)"
+    r"|mmc\s+(?:erase|write))\b"
+)
 
 
 def changes_flash(cmd: str) -> bool:
-    """True for a U-Boot sf/nand command that erases or writes flash."""
+    """True for a U-Boot command that erases or writes flash: sf/nand
+    erase, write or update, ubi create, write or remove, mmc erase or write."""
     return _FLASH_CHANGING_COMMAND.match(cmd) is not None
 
 

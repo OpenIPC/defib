@@ -3202,7 +3202,23 @@ async def _restore_async(
             console.print("  [cyan]U-Boot shell mode[/cyan]")
 
         async def _send(cmd: str, timeout: float = 60.0) -> str:
-            return await send_command(transport, cmd, timeout=timeout, wait_for="# ")
+            # Flash erases and writes are echo-verified (#148); a line that
+            # never echoes back intact, or a console that does not return to
+            # its prompt, ends the restore here, with the port closed.
+            from defib.transport.base import TransportError
+
+            try:
+                return await send_command(transport, cmd, timeout=timeout, wait_for="# ")
+            except TransportError as exc:
+                message = f"U-Boot console failed while running {cmd!r}: {exc}"
+                if output == "json":
+                    print(json_mod.dumps({"event": "error", "message": message}))
+                else:
+                    console.print(f"[red]{message}[/red]")
+                await transport.close()
+                if power_controller:
+                    await power_controller.close()
+                raise typer.Exit(1) from exc
 
     # --- Phase 3: Detect flash type ---
     if output == "human":
