@@ -501,6 +501,7 @@ def get_cached_path(
     last resort when the download itself fails.
     """
     base, variant = _split_variant(chip)
+    base = base.lower()  # as asset_name() and uses_ubi_nand() read it
     name = CHIP_TO_FIRMWARE.get(base, base)
     candidates: list[str | None] = [asset_name(chip, flash_type)]
     # The legacy universal entry is a NOR-era seed; a NAND request for a SoC
