@@ -156,9 +156,9 @@ async def run_install(request: InstallRequest) -> None:
         )
     if wipe_rootfs_data and nand:
         fail("--wipe-rootfs-data is only supported for NOR installs", exit_code=2)
-    if nand and is_boot_image_soc(chip):
-        # No NAND layout is wired up for the signed-boot-image SoCs: the
-        # classic one would put the kernel where their NAND U-Boot (UBI
+    if nand and is_boot_image_soc(chip) and not uses_ubi_nand(chip):
+        # A signed-boot-image SoC without a NAND boot image of its own: the
+        # classic layout would put the kernel where a NAND U-Boot (UBI
         # layout) never looks. burn --nand still loads that U-Boot into RAM.
         fail(
             f"NAND install is not supported for {chip} yet; "

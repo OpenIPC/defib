@@ -536,3 +536,51 @@ class TestLayoutHelpers:
         assert uboot_reports_ok(resp)
         assert uboot_reports_ok(" 262144 bytes written: OK\nOpenIPC # ")
         assert not uboot_reports_ok("Usage:\nnand - NAND sub-system\nOpenIPC # ")
+
+
+@pytest.mark.asyncio
+async def test_hi3519dv500_nand_install_writes_the_boot_image_and_ubi(monkeypatch, tmp_path):
+    """hi3519dv500 (OpenIPC/firmware#3101): its NAND boot image (GSL, DDR
+    table and U-Boot, 383 KiB) in the 768k boot area, and rootfs.ubi, which
+    carries the kernel as /boot/fitImage, from 0x100000. The same UBI layout
+    and console sequence as the u-boot-xmedia NAND SoCs."""
+    from defib.install.orchestrator import run_install
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr("sys.platform", "linux")
+    from defib.firmware import get_cache_dir
+
+    cache = get_cache_dir()
+    boot_image = b"D" * 0x5FC00
+    (cache / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(boot_image)
+    (cache / "boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"R" * 0x5FC00)
+    device = FakeNandUBoot()
+    seen = _patch_install(monkeypatch, device)
+
+    await run_install(
+        InstallRequest(
+            chip="hi3519dv500:dmeb",
+            firmware_path=str(
+                _nand_package(tmp_path / "openipc.hi3519dv500-nand-ultimate.tgz",
+                              board="hi3519dv500")
+            ),
+            port="COM5",
+            nic="eth0",
+            nand=True,
+            output="json",
+        )
+    )
+
+    assert device.commands == EXPECTED_HI3516EV300_NAND_SEQUENCE
+    assert Path(str(seen["burned"])).name == "boot-hi3519dv500-dmeb-nand.bin"
+    assert device.tftp_files["u"] == pad_to_size(boot_image, 0xC0000)
+    assert device.flash[0x0] == pad_to_size(boot_image, 0xC0000)
+    assert device.flash[0x100000] == UBI_IMAGE
+    assert device.env["ethaddr"] == FACTORY_MAC
+
+
+@pytest.mark.parametrize("chip", ["hi3519dv500", "hi3519dv500:dmeb"])
+def test_hi3519dv500_nand_uses_the_ubi_layout(chip):
+    from defib.firmware import uses_ubi_nand
+
+    assert uses_ubi_nand(chip)
