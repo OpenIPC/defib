@@ -57,6 +57,45 @@ NAND_UBI_LAYOUT = {
 }
 NAND_UBI_OFFSET = 0x100000
 
+
+def ubi_nand_plan_problem(
+    size: int,
+    erase_size: int,
+    bad_blocks: tuple[int, ...] | list[int],
+    *,
+    writes_boot: bool,
+    ubi_len: int | None,
+) -> str | None:
+    """Why the UBI NAND layout cannot take this install, or None.
+
+    Checked before anything is erased. ``nand write`` skips a bad block and
+    writes on into the next one, so a bad block in the boot area would carry
+    the boot image past 0xc0000 into the environment; the boot ROM reads the
+    boot area in order anyway. And a UBI image that does not fit the good
+    blocks from 0x100000 to the end would be refused only after the ubi
+    partition was erased, leaving the board with no firmware.
+    """
+    boot_end = NAND_UBI_LAYOUT["boot"][0] + NAND_UBI_LAYOUT["boot"][1]
+    if writes_boot:
+        in_boot = [b for b in bad_blocks if b < boot_end]
+        if in_boot:
+            where = ", ".join(f"0x{b:x}" for b in in_boot)
+            return (
+                f"bad block at {where} in the boot area (0x0-0x{boot_end:x}): the boot "
+                "image would be written past it into the environment, and the boot ROM "
+                "would not find it. Nothing was erased."
+            )
+    if ubi_len is not None:
+        bad_in_ubi = [b for b in bad_blocks if NAND_UBI_OFFSET <= b < size]
+        room = size - NAND_UBI_OFFSET - erase_size * len(bad_in_ubi)
+        if ubi_len > room:
+            return (
+                f"the UBI image is {ubi_len} bytes, but the ubi partition has {room} "
+                f"bytes of good blocks (0x{NAND_UBI_OFFSET:x} to 0x{size:x}, "
+                f"{len(bad_in_ubi)} bad). Nothing was erased."
+            )
+    return None
+
 # The build a SoC's NAND package is published under, where it is not the SoC
 # itself: the GK7205V500 family shares one NAND build.
 _UBI_NAND_BOARD = {"gk7205v510": "gk7205v500", "gk7205v530": "gk7205v500"}
@@ -70,8 +109,8 @@ def ubi_nand_boards(chip: str) -> set[str]:
     """
     from defib.firmware import CHIP_TO_FIRMWARE
 
-    base = chip.partition(":")[0]
-    published = CHIP_TO_FIRMWARE.get(base.lower(), base)
+    base = chip.partition(":")[0].lower()
+    published = CHIP_TO_FIRMWARE.get(base, base)
     return {base, published, _UBI_NAND_BOARD.get(base, base), _UBI_NAND_BOARD.get(published, published)}
 
 def split_boards(chip: str) -> set[str]:

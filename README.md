@@ -201,6 +201,20 @@ erases the `ubi` partition (`nand erase.part ubi`) and writes the UBI image with
 (`env default -a`), restores the camera's `ethaddr` and saves. The `kernel` and
 `rootfs-data` stages are no-ops on this layout: both live inside the UBI image.
 gk7205v510/v530 NAND packages are published under board `gk7205v500`.
+Before erasing anything the installer reads the chip's size and bad blocks
+(`nand bad`), and refuses a bad block in the boot area or a UBI image larger
+than the good blocks after `0x100000`.
+
+hi3519dv500 uses the same NAND layout. Its boot area holds the signed NAND boot
+image, `boot-hi3519dv500-<variant>-nand.bin` (383 KiB), the one
+`burn --nand` loads, so give the board variant:
+
+```bash
+defib install -c hi3519dv500:dmeb --nand \
+  --firmware openipc.hi3519dv500-nand-ultimate.tgz \
+  -p /dev/ttyUSB0 --power-cycle
+```
+
 `install --nand` on any other chip still uses the older split layout (raw
 kernel partition, `mtdparts` and `bootcmd` set by the installer).
 
@@ -218,7 +232,7 @@ ships a split NOR package, `openipc.<board>-nor-<variant>-split.tgz`, and
 | `0x040000` | 64K | env |
 | `0x050000` | rest of chip | firmware: `firmware.bin.<board>` (the uImage, then the squashfs at the next 64 KiB); the kernel divides it into `kernel`, `rootfs` and `rootfs_data` at boot, from its own device tree |
 
-hi3516cv608/cv610/cv613 and hi3519dv500/hi3516dv500 ship only the split
+On NOR, hi3516cv608/cv610/cv613 and hi3519dv500/hi3516dv500 ship only the split
 package, one build per family (`openipc.hi3516cv6xx-nor-lite-split.tgz`,
 `openipc.hi3519dv500-nor-ultimate-split.tgz`). Their boot partition holds
 the signed boot image, `boot-<chip>[-<variant>]-nor.bin`. hi3519dv500's

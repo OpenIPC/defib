@@ -26,7 +26,7 @@ import re
 import time
 import zlib
 from dataclasses import dataclass
-from typing import Callable
+from typing import Awaitable, Callable
 
 from defib.transport.base import Transport, TransportError, TransportTimeout
 from defib.uboot_tftp import run_uboot_tftp
@@ -585,6 +585,27 @@ async def detect_nand(
 ) -> NandFlash | None:
     """Find a NAND through U-Boot's ``nand`` command, or None if there is none.
 
+    See probe_nand(); this runs it on a U-Boot console transport.
+    """
+    async def run(cmd: str, timeout: float, strict: bool) -> str:
+        if strict:
+            return await _uboot_strict(transport, cmd, timeout)
+        return await send_command(transport, cmd, timeout=timeout, wait_for="# ")
+
+    return await probe_nand(run, ram_addr, size, on_log)
+
+
+async def probe_nand(
+    run: Callable[[str, float, bool], Awaitable[str]],
+    ram_addr: int,
+    size: int | None = None,
+    on_log: Callable[[str], None] | None = None,
+) -> NandFlash | None:
+    """Find a NAND through U-Boot's ``nand`` command, or None if there is none.
+
+    ``run(cmd, timeout, strict)`` runs one U-Boot command and returns its
+    output; ``strict`` asks for the echo-checked form where it matters.
+
     ``nand info`` gives the erase block but not the chip size, so the size is
     the largest power of two at which ``nand read.raw`` of the last block's
     first page gets past argument checking: beyond the end U-Boot answers
@@ -594,7 +615,7 @@ async def detect_nand(
     most one page and its OOB into ``ram_addr``. ``size``, when given, skips
     the probe.
     """
-    resp = await send_command(transport, "nand info", timeout=5.0, wait_for="# ")
+    resp = await run("nand info", 5.0, False)
     m = re.search(r"Device \d+:.*?sector size (\d+) KiB", resp)
     if not m:
         return None
@@ -606,9 +627,7 @@ async def detect_nand(
         # unknown command, text of something else) would otherwise end it
         # early and pass a short chip for a whole one.
         for cand in NAND_SIZES:
-            r = await _uboot_strict(
-                transport, f"nand read.raw 0x{ram_addr:x} 0x{cand - erase:x} 1", 10.0,
-            )
+            r = await run(f"nand read.raw 0x{ram_addr:x} 0x{cand - erase:x} 1", 10.0, True)
             if "exceeds" in r:
                 break
             if "bytes read:" not in r:
@@ -623,7 +642,7 @@ async def detect_nand(
                 "Specify it with --size."
             )
 
-    resp = await _uboot_strict(transport, "nand bad", 60.0)
+    resp = await run("nand bad", 60.0, True)
     bad = sorted({
         int(b, 16) for b in re.findall(r"(?m)^\s+([0-9a-fA-F]{8,16})\s*$", resp)
         if int(b, 16) < size

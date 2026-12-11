@@ -19,6 +19,7 @@ from defib.install.layout import (
     NAND_LAYOUT,
     NAND_UBI_LAYOUT,
     NAND_UBI_OFFSET,
+    ubi_nand_plan_problem,
     STANDARD_NOR_BOOT_AREA,
     align_up,
     detect_nor_size_mb,
@@ -156,9 +157,9 @@ async def run_install(request: InstallRequest) -> None:
         )
     if wipe_rootfs_data and nand:
         fail("--wipe-rootfs-data is only supported for NOR installs", exit_code=2)
-    if nand and is_boot_image_soc(chip):
-        # No NAND layout is wired up for the signed-boot-image SoCs: the
-        # classic one would put the kernel where their NAND U-Boot (UBI
+    if nand and is_boot_image_soc(chip) and not uses_ubi_nand(chip):
+        # A signed-boot-image SoC without a NAND boot image of its own: the
+        # classic layout would put the kernel where a NAND U-Boot (UBI
         # layout) never looks. burn --nand still loads that U-Boot into RAM.
         fail(
             f"NAND install is not supported for {chip} yet; "
@@ -878,7 +879,38 @@ async def run_install(request: InstallRequest) -> None:
 
     nor_erase_block = 0x10000
 
-    if nand:
+    if nand and ubi_layout and stage_set & {"uboot", "rootfs"}:
+        # Size and bad blocks too, so that a plan the chip cannot take is
+        # refused before the first erase.
+        from defib.flashdump import probe_nand
+
+        async def _run_probe(cmd: str, timeout: float, strict: bool) -> str:
+            del strict  # _cmd already checks the echo where the board needs it
+            return await _cmd(cmd, timeout=timeout)
+
+        try:
+            nand_geometry = await probe_nand(_run_probe, ram_addr)
+        except RuntimeError as exc:
+            await close_and_fail(f"NAND detection failed: {exc}")
+        if nand_geometry is None:
+            await close_and_fail("NAND detection failed: nand info found no NAND")
+        assert nand_geometry is not None
+        problem = ubi_nand_plan_problem(
+            nand_geometry.size,
+            nand_geometry.erase_size,
+            nand_geometry.bad_blocks,
+            writes_boot="uboot" in stage_set,
+            ubi_len=len(rootfs_data) if "rootfs" in stage_set else None,
+        )
+        if problem:
+            await close_and_fail(f"Refusing the install: {problem}")
+        if output == "human":
+            console.print(
+                f"  [green]NAND flash detected[/green]: {nand_geometry.size >> 20} MiB, "
+                f"{nand_geometry.erase_size // 1024} KiB blocks, "
+                f"{len(nand_geometry.bad_blocks)} bad"
+            )
+    elif nand:
         resp = await _cmd("nand info", timeout=5.0)
         if "error" in resp.lower() or "no nand" in resp.lower():
             await close_and_fail(f"NAND detection failed: {resp.strip()}")

@@ -259,12 +259,17 @@ def uses_ubi_nand(chip: str) -> bool:
     """True for SoCs whose NAND install is the UBI-only layout of a -nand.bin.
 
     The per-flash-type SoCs, less those whose NAND keeps the older layout
-    behind their -universal U-Boot (LEGACY_NAND_UBOOT).
+    behind their -universal U-Boot (LEGACY_NAND_UBOOT), and the SoCs with a
+    NAND boot image (BOOT_IMAGE_NAND): hi3519dv500's NAND U-Boot keeps its
+    environment at 0xc0000 and boots /boot/fitImage from the UBI image at
+    0x100000, the same layout.
     """
     if _pinned_classic_variant(chip):
         return False
     base = _strip_variant(chip).lower()
     name = CHIP_TO_FIRMWARE.get(base, base)
+    if name in BOOT_IMAGE_NAND:
+        return True
     return name in PER_FLASH_TYPE_UBOOT and name not in LEGACY_NAND_UBOOT
 
 
@@ -496,6 +501,7 @@ def get_cached_path(
     last resort when the download itself fails.
     """
     base, variant = _split_variant(chip)
+    base = base.lower()  # as asset_name() and uses_ubi_nand() read it
     name = CHIP_TO_FIRMWARE.get(base, base)
     candidates: list[str | None] = [asset_name(chip, flash_type)]
     # The legacy universal entry is a NOR-era seed; a NAND request for a SoC

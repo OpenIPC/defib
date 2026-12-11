@@ -2722,8 +2722,9 @@ def install(
         False, "--nand",
         help=(
             "Use NAND flash instead of NOR. hi3516ev200/ev300, hi3518ev300, "
-            "hi3516dv200 and gk7205v500/v510/v530 get the UBI layout (768k boot, "
-            "256k env, rest ubi): u-boot-<chip>-nand.bin plus the package's "
+            "hi3516dv200, gk7205v500/v510/v530 and hi3519dv500 get the UBI "
+            "layout (768k boot, 256k env, rest ubi): u-boot-<chip>-nand.bin "
+            "(boot-hi3519dv500-<variant>-nand.bin) plus the package's "
             "rootfs.ubi.<board>, which carries the kernel."
         ),
     ),

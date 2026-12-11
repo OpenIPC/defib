@@ -698,6 +698,11 @@ class TestBootImageNand:
 
         assert get_cached_path("hi3519dv500:dmebpro", "nor") == seeded
         assert get_cached_path("hi3519dv500:dmebpro", "nand") is None
+        # Whatever the selector's case: the guard reads the SoC as
+        # asset_name() and uses_ubi_nand() do. On a case-insensitive file
+        # system (Windows, macOS) the seed answers to this spelling too.
+        (get_cache_dir() / "u-boot-HI3519DV500-universal.bin").write_bytes(b"nor boot image")
+        assert get_cached_path("HI3519DV500:dmebpro", "nand") is None
 
         nand = get_cache_dir() / "boot-hi3519dv500-dmebpro-nand.bin"
         nand.write_bytes(b"nand boot image")

@@ -102,6 +102,8 @@ class FakeNandUBoot:
         *,
         mtdparts: str | None = XMEDIA_MTDPARTS,
         erase_part_supported: bool = True,
+        size: int = 0x8000000,
+        bad_blocks: tuple[int, ...] = (),
     ) -> None:
         self.commands: list[str] = []
         self.tftp_files: dict[str, bytes] = {}
@@ -111,6 +113,8 @@ class FakeNandUBoot:
         if mtdparts is not None:
             self.env["mtdparts"] = mtdparts
         self.erase_part_supported = erase_part_supported
+        self.size = size
+        self.bad_blocks = bad_blocks
 
     def reply(self, command: str) -> str:
         self.commands.append(command)
@@ -118,6 +122,13 @@ class FakeNandUBoot:
         words = command.split()
         if command == "nand info":
             return "Device 0: nand0, sector size 128 KiB\n  Page size 2048 b" + prompt
+        if words[:2] == ["nand", "read.raw"]:
+            if int(words[3], 16) >= self.size:
+                return "Offset exceeds device limit" + prompt
+            return " 2112 bytes read: OK" + prompt
+        if command == "nand bad":
+            lines = "".join(f"  {b:08x}\n" for b in self.bad_blocks)
+            return "\nDevice 0 bad blocks:\n" + lines + prompt
         if words[0] in ("tftpboot", "tftp"):
             self.ram = self.tftp_files[words[-1]]
             return f"Bytes transferred = {len(self.ram)} (hex)" + prompt
@@ -240,8 +251,17 @@ def _seed_cache(monkeypatch, tmp_path: Path) -> Path:
 
 # The exact console sequence a full hi3516ev300 NAND install sends (default
 # stage plan: uboot, kernel, rootfs, rootfs-data, env, reset).
+# The size probe of a 128 MiB chip: one raw page read at the last block of
+# each power of two, until U-Boot says the offset is past the end.
+NAND_PROBE_128M = [
+    f"nand read.raw 0x{RAM:x} 0x{size - 0x20000:x} 1"
+    for size in (1 << 24, 1 << 25, 1 << 26, 1 << 27, 1 << 28)
+]
+
 EXPECTED_HI3516EV300_NAND_SEQUENCE = [
     "nand info",
+    *NAND_PROBE_128M,
+    "nand bad",
     "setenv ipaddr 192.168.1.20",
     "setenv serverip 192.168.1.10",
     # uboot: u-boot-hi3516ev300-nand.bin, padded host-side to 0xC0000
@@ -536,3 +556,156 @@ class TestLayoutHelpers:
         assert uboot_reports_ok(resp)
         assert uboot_reports_ok(" 262144 bytes written: OK\nOpenIPC # ")
         assert not uboot_reports_ok("Usage:\nnand - NAND sub-system\nOpenIPC # ")
+
+
+@pytest.mark.asyncio
+async def test_hi3519dv500_nand_install_writes_the_boot_image_and_ubi(monkeypatch, tmp_path):
+    """hi3519dv500 (OpenIPC/firmware#3101): its NAND boot image (GSL, DDR
+    table and U-Boot, 383 KiB) in the 768k boot area, and rootfs.ubi, which
+    carries the kernel as /boot/fitImage, from 0x100000. The same UBI layout
+    and console sequence as the u-boot-xmedia NAND SoCs."""
+    from defib.install.orchestrator import run_install
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr("sys.platform", "linux")
+    from defib.firmware import get_cache_dir
+
+    cache = get_cache_dir()
+    boot_image = b"D" * 0x5FC00
+    (cache / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(boot_image)
+    (cache / "boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"R" * 0x5FC00)
+    device = FakeNandUBoot()
+    seen = _patch_install(monkeypatch, device)
+
+    await run_install(
+        InstallRequest(
+            chip="hi3519dv500:dmeb",
+            firmware_path=str(
+                _nand_package(tmp_path / "openipc.hi3519dv500-nand-ultimate.tgz",
+                              board="hi3519dv500")
+            ),
+            port="COM5",
+            nic="eth0",
+            nand=True,
+            output="json",
+        )
+    )
+
+    assert device.commands == EXPECTED_HI3516EV300_NAND_SEQUENCE
+    assert Path(str(seen["burned"])).name == "boot-hi3519dv500-dmeb-nand.bin"
+    assert device.tftp_files["u"] == pad_to_size(boot_image, 0xC0000)
+    assert device.flash[0x0] == pad_to_size(boot_image, 0xC0000)
+    assert device.flash[0x100000] == UBI_IMAGE
+    assert device.env["ethaddr"] == FACTORY_MAC
+
+
+@pytest.mark.parametrize("chip", ["hi3519dv500", "hi3519dv500:dmeb"])
+def test_hi3519dv500_nand_uses_the_ubi_layout(chip):
+    from defib.firmware import uses_ubi_nand
+
+    assert uses_ubi_nand(chip)
+
+
+def _hi3519dv500_install(monkeypatch, tmp_path, device, **kw):
+    from defib.firmware import get_cache_dir
+    from defib.install.orchestrator import run_install
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr("sys.platform", "linux")
+    (get_cache_dir() / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
+    _patch_install(monkeypatch, device)
+    return run_install(
+        InstallRequest(
+            chip=kw.pop("chip", "hi3519dv500:dmeb"),
+            firmware_path=str(
+                _nand_package(tmp_path / "openipc.hi3519dv500-nand-ultimate.tgz",
+                              board="hi3519dv500")
+            ),
+            port="COM5",
+            nic="eth0",
+            nand=True,
+            output="json",
+            **kw,
+        )
+    )
+
+
+def _wrote_or_erased(device) -> list[str]:
+    return [c for c in device.commands
+            if c.startswith(("nand erase", "nand write", "saveenv"))]
+
+
+@pytest.mark.asyncio
+async def test_a_bad_block_in_the_boot_area_stops_the_install_before_any_erase(
+    monkeypatch, tmp_path,
+):
+    # nand write skips a bad block and goes on into the next: the padded boot
+    # image would run past 0xc0000 into the environment.
+    device = FakeNandUBoot(bad_blocks=(0x40000,))
+    with pytest.raises(typer.Exit):
+        await _hi3519dv500_install(monkeypatch, tmp_path, device, stages=("uboot",))
+    assert _wrote_or_erased(device) == []
+
+
+@pytest.mark.asyncio
+async def test_a_bad_block_in_the_boot_area_does_not_stop_a_rootfs_only_install(
+    monkeypatch, tmp_path,
+):
+    device = FakeNandUBoot(bad_blocks=(0x40000,))
+    await _hi3519dv500_install(monkeypatch, tmp_path, device, stages=("rootfs",))
+    assert device.flash[0x100000] == UBI_IMAGE
+    assert 0x0 not in device.flash
+
+
+@pytest.mark.asyncio
+async def test_a_ubi_image_too_big_for_the_chip_stops_the_install_before_any_erase(
+    monkeypatch, tmp_path,
+):
+    # 16 MiB with every block after 0x100000 but one bad: no room for the image.
+    bad = tuple(range(0x100000, 0x1000000 - 0x20000, 0x20000))
+    device = FakeNandUBoot(size=0x1000000, bad_blocks=bad)
+    with pytest.raises(typer.Exit):
+        await _hi3519dv500_install(monkeypatch, tmp_path, device)
+    assert _wrote_or_erased(device) == []
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_case_chip_installs_the_lowercase_package_and_nand_image(
+    monkeypatch, tmp_path,
+):
+    device = FakeNandUBoot()
+    await _hi3519dv500_install(monkeypatch, tmp_path, device, chip="HI3519DV500:dmeb")
+    assert device.flash[0x100000] == UBI_IMAGE
+    assert device.tftp_files["u"] == pad_to_size(b"D" * 0x5FC00, 0xC0000)
+
+
+class TestUbiNandPlanProblem:
+    def test_a_clean_chip_takes_the_plan(self):
+        from defib.install.layout import ubi_nand_plan_problem
+
+        assert ubi_nand_plan_problem(
+            0x8000000, 0x20000, (), writes_boot=True, ubi_len=0x1600000,
+        ) is None
+
+    def test_a_bad_block_in_the_boot_area(self):
+        from defib.install.layout import ubi_nand_plan_problem
+
+        problem = ubi_nand_plan_problem(
+            0x8000000, 0x20000, (0xa0000,), writes_boot=True, ubi_len=None,
+        )
+        assert problem and "0xa0000" in problem
+        # Bad blocks past the boot area are UBI's to skip.
+        assert ubi_nand_plan_problem(
+            0x8000000, 0x20000, (0xc0000, 0x200000), writes_boot=True, ubi_len=None,
+        ) is None
+
+    def test_the_ubi_room_leaves_out_bad_blocks(self):
+        from defib.install.layout import ubi_nand_plan_problem
+
+        room = 0x1000000 - 0x100000 - 0x20000
+        assert ubi_nand_plan_problem(
+            0x1000000, 0x20000, (0x200000,), writes_boot=False, ubi_len=room,
+        ) is None
+        assert ubi_nand_plan_problem(
+            0x1000000, 0x20000, (0x200000,), writes_boot=False, ubi_len=room + 1,
+        )
