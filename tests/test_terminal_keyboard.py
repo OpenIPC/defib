@@ -78,6 +78,11 @@ class TestPosixReading:
 
 
 class TestWindowsReading:
+    @pytest.fixture(autouse=True)
+    def _console(self, monkeypatch):
+        """These are keystrokes at the console, not a redirected stdin."""
+        monkeypatch.setattr(keyboard.sys, "stdin", _Tty())
+
     def test_keys_are_drained_while_the_buffer_has_any(self, monkeypatch):
         monkeypatch.setattr(keyboard.sys, "platform", "win32")
         monkeypatch.setitem(sys.modules, "msvcrt", _FakeMsvcrt(list(b"reset\r")))
@@ -171,6 +176,154 @@ class _Fd:
 
     def fileno(self) -> int:
         return self._fd
+
+
+class _Tty:
+    def isatty(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return 0
+
+
+class _Stream(_Fd):
+    """A redirected stdin: a descriptor that is not a terminal."""
+
+    def isatty(self) -> bool:
+        return False
+
+
+class TestWindowsRedirectedStdin:
+    """#139: with stdin a pipe or a file, Windows read nothing at all.
+
+    msvcrt.kbhit() sees only the console, so `echo printenv | defib burn -t`
+    sent nothing. The stream is now read for what a read returns at once:
+    a pipe's waiting count (PeekNamedPipe), or any amount from a file.
+    """
+
+    def _pipe(self, monkeypatch, data: bytes, waiting):
+        r, w = os.pipe()
+        if data:
+            os.write(w, data)
+        monkeypatch.setattr(keyboard.sys, "platform", "win32")
+        monkeypatch.setattr(keyboard.sys, "stdin", _Stream(r))
+        monkeypatch.setattr(
+            keyboard, "_windows_stream_waiting",
+            lambda fd: waiting(fd) if callable(waiting) else waiting,
+        )
+        # kbhit would say nothing was typed: the console must not be asked.
+        monkeypatch.setitem(sys.modules, "msvcrt", _FakeMsvcrt([]))
+        return r, w
+
+    def test_what_was_piped_reaches_the_board(self, monkeypatch):
+        r, w = self._pipe(monkeypatch, b"printenv\n", lambda fd: 9)
+        try:
+            assert read_available_keys() == b"printenv\n"
+        finally:
+            os.close(w)
+            os.close(r)
+
+    def test_an_empty_pipe_is_not_read_so_nothing_waits(self, monkeypatch):
+        r, w = self._pipe(monkeypatch, b"", 0)
+        read = []
+        monkeypatch.setattr(keyboard.os, "read", lambda *a: read.append(a) or b"")
+        try:
+            assert read_available_keys() == b""
+        finally:
+            os.close(w)
+            os.close(r)
+        assert read == []
+
+    def test_only_what_the_pipe_holds_is_read(self, monkeypatch):
+        """The read asks for what PeekNamedPipe reported, so it cannot block
+        on a pipe whose writer is still open and has nothing more."""
+        asked = []
+        real_read = os.read
+        r, w = self._pipe(monkeypatch, b"abcdef", 4)
+        monkeypatch.setattr(keyboard.os, "read", lambda fd, n: asked.append(n) or real_read(fd, n))
+        try:
+            assert read_available_keys() == b"abcd"
+            assert asked == [4]
+        finally:
+            os.close(w)
+            os.close(r)
+
+    def test_a_flood_from_a_pipe_is_bounded(self, monkeypatch):
+        monkeypatch.setattr(keyboard, "_MAX_BYTES_PER_POLL", 64)
+        r, w = self._pipe(monkeypatch, b"x" * 1024, 1024)
+        try:
+            assert len(read_available_keys()) == 64
+        finally:
+            os.close(w)
+            os.close(r)
+
+    def test_a_redirected_file_is_read_a_bounded_chunk_at_a_time(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(keyboard, "_MAX_BYTES_PER_POLL", 64)
+        f = tmp_path / "commands.txt"
+        f.write_bytes(b"y" * 100)
+        fd = os.open(f, os.O_RDONLY)
+        monkeypatch.setattr(keyboard.sys, "platform", "win32")
+        monkeypatch.setattr(keyboard.sys, "stdin", _Stream(fd))
+        monkeypatch.setattr(keyboard, "_windows_stream_waiting", lambda fd: None)
+        try:
+            assert len(read_available_keys()) == 64
+            assert len(read_available_keys()) == 36
+            assert read_available_keys() == b""  # EOF stays nothing
+        finally:
+            os.close(fd)
+
+    def test_stdin_is_put_in_binary_mode_once_before_reading(self, monkeypatch):
+        """Text mode would turn CRLF into LF and stop at a Ctrl-Z byte."""
+        r, w = self._pipe(monkeypatch, b"a\r\n\x1ab", 5)
+        calls = []
+        fake = sys.modules["msvcrt"]
+        fake.setmode = lambda fd, mode: calls.append((fd, mode))  # type: ignore[attr-defined]
+        monkeypatch.setattr(keyboard, "_binary_fds", set())
+        try:
+            assert read_available_keys() == b"a\r\n\x1ab"
+            os.close(w)
+            w = -1
+            read_available_keys()  # EOF now: the second poll must not set it again
+        finally:
+            if w != -1:
+                os.close(w)
+            os.close(r)
+        assert calls == [(r, keyboard._O_BINARY)]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="msvcrt and windll exist there")
+    def test_peeking_never_raises(self, monkeypatch):
+        """Off Windows there is no msvcrt or windll: the peek reads as nothing."""
+        monkeypatch.delitem(sys.modules, "msvcrt", raising=False)
+        assert keyboard._windows_stream_waiting(0) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetFileType and PeekNamedPipe are Win32")
+class TestWindowsStreamPeekForReal:
+    """The Win32 calls themselves, on the Windows CI legs."""
+
+    def test_a_pipe_reports_what_it_holds_and_eof_as_nothing(self):
+        r, w = os.pipe()
+        try:
+            assert keyboard._windows_stream_waiting(r) == 0
+            os.write(w, b"printenv\n")
+            assert keyboard._windows_stream_waiting(r) == 9
+            os.close(w)
+            w = -1
+            assert os.read(r, 9) == b"printenv\n"
+            assert keyboard._windows_stream_waiting(r) == 0  # writer gone: EOF
+        finally:
+            if w != -1:
+                os.close(w)
+            os.close(r)
+
+    def test_a_file_reads_at_once(self, tmp_path):
+        f = tmp_path / "commands.txt"
+        f.write_bytes(b"reset\n")
+        fd = os.open(f, os.O_RDONLY)
+        try:
+            assert keyboard._windows_stream_waiting(fd) is None
+        finally:
+            os.close(fd)
 
 
 class _FakeMsvcrt:
