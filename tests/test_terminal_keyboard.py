@@ -279,6 +279,35 @@ class TestWindowsRedirectedStdin:
         assert keyboard._windows_stream_waiting(0) == 0
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="GetFileType and PeekNamedPipe are Win32")
+class TestWindowsStreamPeekForReal:
+    """The Win32 calls themselves, on the Windows CI legs."""
+
+    def test_a_pipe_reports_what_it_holds_and_eof_as_nothing(self):
+        r, w = os.pipe()
+        try:
+            assert keyboard._windows_stream_waiting(r) == 0
+            os.write(w, b"printenv\n")
+            assert keyboard._windows_stream_waiting(r) == 9
+            os.close(w)
+            w = -1
+            assert os.read(r, 9) == b"printenv\n"
+            assert keyboard._windows_stream_waiting(r) == 0  # writer gone: EOF
+        finally:
+            if w != -1:
+                os.close(w)
+            os.close(r)
+
+    def test_a_file_reads_at_once(self, tmp_path):
+        f = tmp_path / "commands.txt"
+        f.write_bytes(b"reset\n")
+        fd = os.open(f, os.O_RDONLY)
+        try:
+            assert keyboard._windows_stream_waiting(fd) is None
+        finally:
+            os.close(fd)
+
+
 class _FakeMsvcrt:
     """Just enough msvcrt to drive `_read_windows` off Windows."""
 
