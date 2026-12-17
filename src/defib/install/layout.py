@@ -65,7 +65,8 @@ def ubi_nand_plan_problem(
     *,
     writes_boot: bool,
     ubi_len: int | None,
-    ubifs_len: int | None = None,
+    ubifs: bytes | None = None,
+    page_size: int | None = None,
 ) -> str | None:
     """Why the UBI NAND layout cannot take this install, or None.
 
@@ -75,9 +76,9 @@ def ubi_nand_plan_problem(
     boot area in order anyway. And a UBI image that does not fit the good
     blocks from 0x100000 to the end would be refused only after the ubi
     partition was erased, leaving the board with no firmware. ``ubi_len`` is
-    a whole UBI image written raw; ``ubifs_len`` a UBIFS image that goes into
+    a whole UBI image written raw; ``ubifs`` a UBIFS image that goes into
     a ``rootfs`` volume beside an empty ``rootfs_data`` (see
-    ubifs_volume_pebs).
+    ubifs_volume_pebs), which must also suit the chip's pages.
     """
     boot_end = NAND_UBI_LAYOUT["boot"][0] + NAND_UBI_LAYOUT["boot"][1]
     if writes_boot:
@@ -90,9 +91,18 @@ def ubi_nand_plan_problem(
                 "would not find it. Nothing was erased."
             )
     bad_in_ubi = [b for b in bad_blocks if NAND_UBI_OFFSET <= b < size]
-    if ubifs_len is not None:
+    if ubifs is not None:
+        try:
+            geometry = ubifs_geometry_problem(ubifs, erase_size, page_size)
+        except ValueError as exc:
+            return f"{exc}. Nothing was erased."
+        if geometry:
+            return geometry
+        ubifs_len = len(ubifs)
         good = (size - NAND_UBI_OFFSET) // erase_size - len(bad_in_ubi)
-        need = ubifs_volume_pebs(ubifs_len, size, erase_size, len(bad_in_ubi))
+        need = ubifs_volume_pebs(
+            ubifs_len, size, erase_size, len(bad_in_ubi), ubifs_geometry(ubifs)[1]
+        )
         if need > good:
             return (
                 f"rootfs.ubifs is {ubifs_len} bytes; with UBI's own blocks and a "
@@ -116,23 +126,59 @@ def ubi_nand_plan_problem(
 # that go bad later, less those already bad.
 UBI_RESERVED_PEBS = 4
 UBI_BEB_LIMIT_PER_1024 = 20
-# A block's usable LEB is what is left after its EC and VID header pages:
-# two pages, taken at 4 KiB so that a 2 KiB-page chip is overestimated,
-# never under.
-UBI_HEADER_PAGES_MAX = 2 * 4096
+# Room U-Boot's urwrite leaves in rootfs for a later update, when it fits.
+UBIFS_ROOTFS_HEADROOM = 0x400000
+UBIFS_SB_NODE = 6
+
+
+def ubifs_geometry(image: bytes) -> tuple[int, int]:
+    """(min. I/O unit, LEB size) the UBIFS image was made for.
+
+    From its superblock node at offset 0: a 24-byte common header (node
+    type at byte 20), then 2 + 1 + 1 + 4 bytes and the two sizes, little
+    endian. A volume of another LEB size cannot mount it.
+    """
+    if len(image) < 40 or image[20] != UBIFS_SB_NODE:
+        raise ValueError("the UBIFS image does not start with its superblock")
+    return int.from_bytes(image[32:36], "little"), int.from_bytes(image[36:40], "little")
+
+
+def ubifs_geometry_problem(
+    image: bytes, erase_size: int, page_size: int | None
+) -> str | None:
+    """Why the UBIFS image cannot mount on this chip's UBI, or None.
+
+    UBI's LEB is the erase block less its EC and VID headers: two pages, or
+    one with sub-pages. An image made for other pages or blocks would be
+    written but never mount.
+    """
+    min_io, leb = ubifs_geometry(image)
+    if page_size is not None and min_io != page_size:
+        return (
+            f"the UBIFS image is made for {min_io}-byte pages, and this NAND has "
+            f"{page_size}-byte pages. Nothing was erased."
+        )
+    unit = page_size or min_io
+    if leb not in (erase_size - 2 * unit, erase_size - unit):
+        return (
+            f"the UBIFS image is made for {leb}-byte LEBs, which a "
+            f"{erase_size // 1024} KiB erase block with {unit}-byte pages does not "
+            "give. Nothing was erased."
+        )
+    return None
 
 
 def ubifs_volume_pebs(
-    ubifs_len: int, chip_size: int, erase_size: int, bad_in_ubi: int
+    ubifs_len: int, chip_size: int, erase_size: int, bad_in_ubi: int, leb: int
 ) -> int:
     """Good blocks a ``rootfs`` volume holding ``ubifs_len`` bytes needs.
 
-    That is the volume itself, at least one block for ``rootfs_data`` (U-Boot
-    refuses a volume of no blocks) and what UBI reserves on attach. The
-    install asks for ``ubifs_len`` + 4 MiB first, like U-Boot's ``urwrite``,
-    and falls back to the exact size, so only the exact size must fit.
+    That is the volume itself in LEBs of ``leb`` bytes (the image's own, see
+    ubifs_geometry), one block for ``rootfs_data`` (U-Boot refuses a volume
+    of no blocks) and what UBI reserves on attach. The install adds the
+    4 MiB headroom only when the device has room for it, so only the exact
+    size must fit.
     """
-    leb = erase_size - UBI_HEADER_PAGES_MAX
     volume = -(-ubifs_len // leb)
     chip_pebs = chip_size // erase_size
     beb = max(0, -(-chip_pebs * UBI_BEB_LIMIT_PER_1024 // 1024) - bad_in_ubi)
@@ -263,15 +309,18 @@ def uboot_ubi_error(response: str) -> str | None:
     command's messages (cmd/ubi.c): an unknown partition, an attach that
     failed, no room for a volume, a write or read that stopped short.
     """
+    # Not bare "corrupted": a healthy attach prints "good PEBs: N, bad PEBs:
+    # 0, corrupted PEBs: 0". UBI's own failures all say "error" (``ubiN
+    # error:``, ``UBI error:``, ``UBI init error``); the rest are cmd/ubi.c's.
     markers = (
         "error",
         "not found",
         "no space left",
         "aborting",
         "couldnt or partially",
-        "cannot start",
-        "corrupted",
-        "damaged",
+        "cannot start volume update",
+        "read from corrupted volume",
+        "damaged volume",
         "no mem",
         "usage:",
         "unknown command",
@@ -282,6 +331,20 @@ def uboot_ubi_error(response: str) -> str | None:
         if any(m in text for m in markers):
             return line
     return None
+
+
+def ubi_attach_info(response: str) -> tuple[int, int] | None:
+    """(available PEBs, LEB size) from the banner of a fresh ``ubi part``.
+
+    ``ubiN: available PEBs: N, total reserved PEBs: ...`` and ``ubiN: PEB
+    size: ... LEB size: N bytes`` (drivers/mtd/ubi/build.c); None when
+    either is missing, as when U-Boot had the device attached already.
+    """
+    avail = re.search(r"available PEBs:\s*(\d+)", response)
+    leb = re.search(r"LEB size:\s*(\d+)\s*bytes", response)
+    if not avail or not leb:
+        return None
+    return int(avail.group(1)), int(leb.group(1))
 
 
 def uboot_flash_command_error(response: str) -> str | None:

@@ -575,6 +575,7 @@ class NandFlash:
     size: int
     erase_size: int
     bad_blocks: tuple[int, ...]
+    page_size: int | None = None  # from ``nand info``, when it says
 
 
 async def detect_nand(
@@ -620,6 +621,8 @@ async def probe_nand(
     if not m:
         return None
     erase = int(m.group(1)) * 1024
+    page_m = re.search(r"Page size\s+(\d+)\s*b", resp)
+    page = int(page_m.group(1)) if page_m else None
 
     given = size is not None
     if size is None:
@@ -653,7 +656,7 @@ async def probe_nand(
             f"{erase // 1024} KiB blocks, {len(bad)} bad"
             + (": " + ", ".join(f"0x{b:x}" for b in bad) if bad else "")
         )
-    return NandFlash(size, erase, tuple(bad))
+    return NandFlash(size, erase, tuple(bad), page)
 
 
 async def nand_ram_window(

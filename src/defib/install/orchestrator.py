@@ -19,7 +19,10 @@ from defib.install.layout import (
     NAND_LAYOUT,
     NAND_UBI_LAYOUT,
     NAND_UBI_OFFSET,
+    UBIFS_ROOTFS_HEADROOM,
+    ubi_attach_info,
     ubi_nand_plan_problem,
+    ubifs_geometry,
     uboot_ubi_error,
     STANDARD_NOR_BOOT_AREA,
     align_up,
@@ -907,9 +910,8 @@ async def run_install(request: InstallRequest) -> None:
                 if "rootfs" in stage_set and not firmware.ubifs
                 else None
             ),
-            ubifs_len=(
-                len(rootfs_data) if "rootfs" in stage_set and firmware.ubifs else None
-            ),
+            ubifs=rootfs_data if "rootfs" in stage_set and firmware.ubifs else None,
+            page_size=nand_geometry.page_size,
         )
         if problem:
             await close_and_fail(f"Refusing the install: {problem}")
@@ -1631,23 +1633,27 @@ async def run_install(request: InstallRequest) -> None:
                     raise RuntimeError(
                         "ubi part ubi kept a UBI device attached before the erase"
                     )
-                roomy = size + 0x400000
-                _, create_resp = await _cmd_result(
-                    f"ubi create rootfs 0x{roomy:x} d", timeout=120.0,
-                    allow_failure=True,
+                # Size rootfs from what the fresh device reports: the image
+                # plus urwrite's 4 MiB when that still leaves rootfs_data a
+                # block, else the image alone (the pre-erase check made sure
+                # that fits), so rootfs_data is never left without room.
+                image_leb = ubifs_geometry(rootfs_data)[1]
+                rootfs_size = size
+                attach = ubi_attach_info(part_resp)
+                if attach is not None:
+                    avail, leb = attach
+                    if leb != image_leb:
+                        raise RuntimeError(
+                            f"UBI on this NAND has {leb}-byte LEBs; {rootfs_name} "
+                            f"is made for {image_leb}"
+                        )
+                    roomy_lebs = -(-(size + UBIFS_ROOTFS_HEADROOM) // leb)
+                    if roomy_lebs + 1 <= avail:
+                        rootfs_size = size + UBIFS_ROOTFS_HEADROOM
+                await ubi_cmd(
+                    f"ubi create rootfs 0x{rootfs_size:x} d", 120.0,
+                    "Creating dynamic volume",
                 )
-                if uboot_ubi_error(create_resp) or (
-                    "creating dynamic volume" not in create_resp.lower()
-                ):
-                    warn(
-                        f"no room for a rootfs volume of 0x{roomy:x} bytes "
-                        f"({(uboot_ubi_error(create_resp) or create_resp.strip())[-80:]!r});"
-                        f" making it 0x{size:x}, the image's own size"
-                    )
-                    await ubi_cmd(
-                        f"ubi create rootfs 0x{size:x} d", 120.0,
-                        "Creating dynamic volume",
-                    )
                 await ubi_cmd(
                     "ubi create rootfs_data 0 d", 120.0, "Creating dynamic volume"
                 )
