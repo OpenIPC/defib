@@ -466,7 +466,9 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         # Anything else is a duplicate of an ACK already acted on (a held
         # block and its retransmit both arrive): answering it would send
         # every later block twice (RFC 1350's Sorcerer's Apprentice).
-        if block_num == transfer.block_num:
+        # The wire carries the block number mod 65536; transfer.block_num
+        # counts on unwrapped, for the offset and the progress (#203).
+        if block_num == transfer.block_num & 0xFFFF:
             transfer.retries = 0
             self._cancel_timer(transfer)
 
@@ -532,7 +534,7 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         offset = (transfer.block_num - 1) * transfer.blocksize
         block_data = transfer.data[offset:offset + transfer.blocksize]
 
-        packet = struct.pack("!HH", OPCODE_DATA, transfer.block_num) + block_data
+        packet = struct.pack("!HH", OPCODE_DATA, transfer.block_num & 0xFFFF) + block_data
         self._send_tracked(transfer, packet)
 
         if len(block_data) < transfer.blocksize:

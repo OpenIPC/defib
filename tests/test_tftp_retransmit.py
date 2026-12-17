@@ -127,3 +127,35 @@ async def test_requests_past_the_cap_get_nothing() -> None:
         protocol.datagram_received(_rrq(), ("10.0.0.%d" % (i + 10), 2962))
     assert len(transport.sent) == MAX_TRANSFERS
     protocol.connection_lost(None)
+
+
+async def test_a_download_past_block_65535_wraps_the_block_number() -> None:
+    """The 16-bit block number wraps on download as on upload (#203).
+
+    At blksize 8, 65536 full blocks are 512 KiB: block 65536 goes out as
+    block 0, its ACK 0 is taken as that block's, and the file arrives whole.
+    Before, packing block 65536 raised struct.error and killed the transfer.
+    """
+    data = bytes(range(256)) * (65536 * 8 // 256) + b"tail"  # 65536 blocks + 1
+    protocol, transport = _server(data)
+    protocol.datagram_received(_rrq(b"blksize\x008\x00"), ADDR)
+    assert struct.unpack("!H", transport.sent[0][0][:2])[0] == OPCODE_OACK
+    protocol.datagram_received(_ack(0), ADDR)
+
+    received = bytearray()
+    seen = 0
+    while True:
+        pkt = transport.sent[-1][0]
+        if struct.unpack("!H", pkt[:2])[0] != OPCODE_DATA:
+            break
+        block = struct.unpack("!H", pkt[2:4])[0]
+        if seen and block == seen & 0xFFFF:
+            break  # nothing new went out: the last block was ACKed
+        seen += 1
+        assert block == seen & 0xFFFF
+        received += pkt[4:]
+        protocol.datagram_received(_ack(block), ADDR)
+
+    assert seen == 65537
+    assert bytes(received) == data
+    assert protocol.stats.transfers_complete == 1
