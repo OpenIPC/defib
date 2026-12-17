@@ -186,7 +186,7 @@ these SoCs use a UBI-only layout:
 |--------|------|----------|
 | `0x000000` | 768K | boot: `u-boot-<chip>-nand.bin` |
 | `0x0C0000` | 256K | env |
-| `0x100000` | rest of chip | ubi: `rootfs.ubi.<board>` (volume `rootfs` with the kernel as `/boot/fitImage`, plus `rootfs_data`) |
+| `0x100000` | rest of chip | ubi: volume `rootfs` (`rootfs.ubifs.<board>`, with the kernel as `/boot/fitImage`), plus `rootfs_data` |
 
 ```bash
 defib install -c hi3516ev300 --nand \
@@ -196,14 +196,20 @@ defib install -c hi3516ev300 --nand \
 
 The NAND U-Boot's default environment defines `mtdparts`, `bootcmd` and
 `bootargs` for this layout, so the installer leaves them alone: it writes U-Boot,
-erases the `ubi` partition (`nand erase.part ubi`) and writes the UBI image with
-`nand write.trimffs`, then resets the environment to the U-Boot defaults
-(`env default -a`), restores the camera's `ethaddr` and saves. The `kernel` and
-`rootfs-data` stages are no-ops on this layout: both live inside the UBI image.
+erases the `ubi` partition (`nand erase.part ubi`) and fills it the way the
+U-Boot's own `fwupd` does: `ubi part ubi`, a `rootfs` volume of the image's size
+plus 4 MiB (the exact size if that does not fit), `rootfs_data` taking the rest,
+then `ubi write` of `rootfs.ubifs.<board>` and a read-back CRC check. It then
+resets the environment to the U-Boot defaults (`env default -a`), restores the
+camera's `ethaddr` and saves. The `kernel` and `rootfs-data` stages are no-ops
+on this layout: both live inside UBI. Packages built before
+OpenIPC/firmware#3253 also carry the whole UBI device, `rootfs.ubi.<board>`;
+from those the installer writes that image raw with `nand write.trimffs`.
 gk7205v510/v530 NAND packages are published under board `gk7205v500`.
 Before erasing anything the installer reads the chip's size and bad blocks
-(`nand bad`), and refuses a bad block in the boot area or a UBI image larger
-than the good blocks after `0x100000`.
+(`nand bad`), and refuses a bad block in the boot area or an image that does not
+fit the good blocks after `0x100000` (for `rootfs.ubifs`, with UBI's own
+reserved blocks counted).
 
 hi3519dv500 uses the same NAND layout. Its boot area holds the signed NAND boot
 image, `boot-hi3519dv500-<variant>-nand.bin` (383 KiB), the one

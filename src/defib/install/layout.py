@@ -65,6 +65,7 @@ def ubi_nand_plan_problem(
     *,
     writes_boot: bool,
     ubi_len: int | None,
+    ubifs_len: int | None = None,
 ) -> str | None:
     """Why the UBI NAND layout cannot take this install, or None.
 
@@ -73,7 +74,10 @@ def ubi_nand_plan_problem(
     the boot image past 0xc0000 into the environment; the boot ROM reads the
     boot area in order anyway. And a UBI image that does not fit the good
     blocks from 0x100000 to the end would be refused only after the ubi
-    partition was erased, leaving the board with no firmware.
+    partition was erased, leaving the board with no firmware. ``ubi_len`` is
+    a whole UBI image written raw; ``ubifs_len`` a UBIFS image that goes into
+    a ``rootfs`` volume beside an empty ``rootfs_data`` (see
+    ubifs_volume_pebs).
     """
     boot_end = NAND_UBI_LAYOUT["boot"][0] + NAND_UBI_LAYOUT["boot"][1]
     if writes_boot:
@@ -85,8 +89,18 @@ def ubi_nand_plan_problem(
                 "image would be written past it into the environment, and the boot ROM "
                 "would not find it. Nothing was erased."
             )
+    bad_in_ubi = [b for b in bad_blocks if NAND_UBI_OFFSET <= b < size]
+    if ubifs_len is not None:
+        good = (size - NAND_UBI_OFFSET) // erase_size - len(bad_in_ubi)
+        need = ubifs_volume_pebs(ubifs_len, size, erase_size, len(bad_in_ubi))
+        if need > good:
+            return (
+                f"rootfs.ubifs is {ubifs_len} bytes; with UBI's own blocks and a "
+                f"rootfs_data volume it needs {need} good {erase_size // 1024} KiB "
+                f"blocks, but the ubi partition (0x{NAND_UBI_OFFSET:x} to 0x{size:x}) "
+                f"has {good}. Nothing was erased."
+            )
     if ubi_len is not None:
-        bad_in_ubi = [b for b in bad_blocks if NAND_UBI_OFFSET <= b < size]
         room = size - NAND_UBI_OFFSET - erase_size * len(bad_in_ubi)
         if ubi_len > room:
             return (
@@ -96,13 +110,42 @@ def ubi_nand_plan_problem(
             )
     return None
 
+# What UBI keeps for itself on attach: two blocks of volume table, one for
+# wear-levelling and one for atomic LEB changes (drivers/mtd/ubi/ubi.h), and
+# CONFIG_MTD_UBI_BEB_LIMIT (20) per 1024 blocks of the whole chip for blocks
+# that go bad later, less those already bad.
+UBI_RESERVED_PEBS = 4
+UBI_BEB_LIMIT_PER_1024 = 20
+# A block's usable LEB is what is left after its EC and VID header pages:
+# two pages, taken at 4 KiB so that a 2 KiB-page chip is overestimated,
+# never under.
+UBI_HEADER_PAGES_MAX = 2 * 4096
+
+
+def ubifs_volume_pebs(
+    ubifs_len: int, chip_size: int, erase_size: int, bad_in_ubi: int
+) -> int:
+    """Good blocks a ``rootfs`` volume holding ``ubifs_len`` bytes needs.
+
+    That is the volume itself, at least one block for ``rootfs_data`` (U-Boot
+    refuses a volume of no blocks) and what UBI reserves on attach. The
+    install asks for ``ubifs_len`` + 4 MiB first, like U-Boot's ``urwrite``,
+    and falls back to the exact size, so only the exact size must fit.
+    """
+    leb = erase_size - UBI_HEADER_PAGES_MAX
+    volume = -(-ubifs_len // leb)
+    chip_pebs = chip_size // erase_size
+    beb = max(0, -(-chip_pebs * UBI_BEB_LIMIT_PER_1024 // 1024) - bad_in_ubi)
+    return volume + 1 + UBI_RESERVED_PEBS + beb
+
+
 # The build a SoC's NAND package is published under, where it is not the SoC
 # itself: the GK7205V500 family shares one NAND build.
 _UBI_NAND_BOARD = {"gk7205v510": "gk7205v500", "gk7205v530": "gk7205v500"}
 
 
 def ubi_nand_boards(chip: str) -> set[str]:
-    """The ``rootfs.ubi.<board>`` suffixes a NAND package for ``chip`` may carry.
+    """The ``rootfs.ubi(fs).<board>`` suffixes a NAND package for ``chip`` may carry.
 
     An aliased chip (gk7205v210, hi3518ev201, ...) installs the U-Boot of the SoC
     it is published under, and that SoC's package with it.
@@ -210,6 +253,35 @@ def erased_region_crc(size: int) -> int:
         crc = zlib.crc32(piece, crc)
         remaining -= len(piece)
     return crc & 0xFFFFFFFF
+
+
+def uboot_ubi_error(response: str) -> str | None:
+    """The line of a ``ubi`` command's output that says it failed, or None.
+
+    U-Boot's ``ubi`` commands print no OK, and their return code never reaches
+    the console. Failures are UBI's own ``ubiN error:`` lines and the
+    command's messages (cmd/ubi.c): an unknown partition, an attach that
+    failed, no room for a volume, a write or read that stopped short.
+    """
+    markers = (
+        "error",
+        "not found",
+        "no space left",
+        "aborting",
+        "couldnt or partially",
+        "cannot start",
+        "corrupted",
+        "damaged",
+        "no mem",
+        "usage:",
+        "unknown command",
+    )
+    for raw_line in response.splitlines():
+        line = raw_line.strip()
+        text = line.lower()
+        if any(m in text for m in markers):
+            return line
+    return None
 
 
 def uboot_flash_command_error(response: str) -> str | None:

@@ -2725,7 +2725,8 @@ def install(
             "hi3516dv200, gk7205v500/v510/v530 and hi3519dv500 get the UBI "
             "layout (768k boot, 256k env, rest ubi): u-boot-<chip>-nand.bin "
             "(boot-hi3519dv500-<variant>-nand.bin) plus the package's "
-            "rootfs.ubi.<board>, which carries the kernel."
+            "rootfs.ubifs.<board> in a rootfs UBI volume (or an older "
+            "package's rootfs.ubi.<board>, written raw); it carries the kernel."
         ),
     ),
     wipe_env: bool = typer.Option(
