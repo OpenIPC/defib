@@ -127,6 +127,7 @@ def _read_windows_stream() -> bytes:
         fd = sys.stdin.fileno()
     except (AttributeError, OSError, ValueError):
         return b""
+    _binary_mode(fd)
     waiting = _windows_stream_waiting(fd)
     if waiting == 0:
         return b""
@@ -135,6 +136,25 @@ def _read_windows_stream() -> bytes:
         return os.read(fd, want)
     except OSError:
         return b""
+
+
+# The C runtime opens stdin in text mode on Windows: a read turns CRLF into
+# LF and stops for good at a Ctrl-Z byte, so what was piped would not reach
+# the board as written. Switched to binary once, before the first read.
+_O_BINARY = getattr(os, "O_BINARY", 0x8000)
+_binary_fds: set[int] = set()
+
+
+def _binary_mode(fd: int) -> None:
+    if fd in _binary_fds:
+        return
+    _binary_fds.add(fd)
+    try:
+        import msvcrt
+
+        msvcrt.setmode(fd, _O_BINARY)  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001 - a poll must never raise
+        logger.debug("cannot put stdin in binary mode: %s", exc)
 
 
 _FILE_TYPE_DISK = 0x0001

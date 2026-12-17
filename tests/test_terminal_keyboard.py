@@ -272,6 +272,24 @@ class TestWindowsRedirectedStdin:
         finally:
             os.close(fd)
 
+    def test_stdin_is_put_in_binary_mode_once_before_reading(self, monkeypatch):
+        """Text mode would turn CRLF into LF and stop at a Ctrl-Z byte."""
+        r, w = self._pipe(monkeypatch, b"a\r\n\x1ab", 5)
+        calls = []
+        fake = sys.modules["msvcrt"]
+        fake.setmode = lambda fd, mode: calls.append((fd, mode))  # type: ignore[attr-defined]
+        monkeypatch.setattr(keyboard, "_binary_fds", set())
+        try:
+            assert read_available_keys() == b"a\r\n\x1ab"
+            os.close(w)
+            w = -1
+            read_available_keys()  # EOF now: the second poll must not set it again
+        finally:
+            if w != -1:
+                os.close(w)
+            os.close(r)
+        assert calls == [(r, keyboard._O_BINARY)]
+
     @pytest.mark.skipif(sys.platform == "win32", reason="msvcrt and windll exist there")
     def test_peeking_never_raises(self, monkeypatch):
         """Off Windows there is no msvcrt or windll: the peek reads as nothing."""
