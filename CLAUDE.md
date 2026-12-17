@@ -202,7 +202,11 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
   UBI-only layout (`NAND_UBI_LAYOUT` in `install/layout.py`: 768k boot, 256k
   env, rest ubi), whose mtdparts/bootcmd/bootargs come from the U-Boot default
   env; so does hi3519dv500 (`BOOT_IMAGE_NAND`), with its NAND boot image in
-  the 768k boot area. `NAND_LAYOUT` is the legacy split layout for other chips. The
+  the 768k boot area. Since OpenIPC/firmware#3253 their packages carry
+  `rootfs.ubifs` alone: the installer erases ubi and makes the `rootfs` and
+  `rootfs_data` volumes as U-Boot's `urwrite` does (`FirmwareBundle.ubifs`); an
+  older package's `rootfs.ubi` is still written raw. `NAND_LAYOUT` is the
+  legacy split layout for other chips. The
   `NOR_SPLIT_SOCS` (gk7205v200 family, hi3516cv6xx, hi3519dv500,
   hi3516cv300/ev100, the hi3516ev200 family -- hi3516ev300 split-only --
   the gk7205v500 family, gk7201v200 and `CLASSIC_SPLIT_SOCS`; keyed by package board, `FIRMWARE_PACKAGE_BOARD`

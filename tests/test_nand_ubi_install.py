@@ -45,10 +45,30 @@ def _write_tar(path: Path, members: dict[str, bytes]) -> None:
             archive.addfile(info, io.BytesIO(payload))
 
 
-def _nand_package(path: Path, board: str = "hi3516ev300") -> Path:
-    """Shape of openipc.<board>-nand-<variant>.tgz: no uImage, no squashfs."""
+LEB = 0x20000 - 2 * 2048  # 128 KiB blocks, 2 KiB pages
+
+
+def _ubifs(min_io: int = 2048, leb: int = LEB, size: int = 4096) -> bytes:
+    """A UBIFS image's start: its superblock node (type 6 at byte 20), with
+    the min. I/O unit and LEB size it was made for at bytes 32 and 36."""
+    head = (
+        b"\x31\x18\x10\x06" + b"\x00" * 16 + bytes([6]) + b"\x00" * 11
+        + min_io.to_bytes(4, "little") + leb.to_bytes(4, "little")
+    )
+    return head + b"\x00" * (size - len(head))
+
+
+UBIFS_IMAGE = _ubifs()
+
+
+def _nand_package(path: Path, board: str = "hi3516ev300", *, with_ubi: bool = True) -> Path:
+    """Shape of openipc.<board>-nand-<variant>.tgz: no uImage, no squashfs.
+
+    ``with_ubi=False`` is the package since OpenIPC/firmware#3253: the
+    UBIFS image alone, without rootfs.ubi.
+    """
     fit = b"F" * 4096
-    ubifs = b"\x31\x18\x10\x06" + b"\x00" * 4092
+    ubifs = UBIFS_IMAGE
     members = {
         f"fitImage.{board}": fit,
         f"fitImage.{board}.md5sum": f"{hashlib.md5(fit).hexdigest()}  fitImage.{board}\n".encode(),
@@ -56,11 +76,12 @@ def _nand_package(path: Path, board: str = "hi3516ev300") -> Path:
         f"rootfs.ubifs.{board}.md5sum": (
             f"{hashlib.md5(ubifs).hexdigest()}  rootfs.ubifs.{board}\n".encode()
         ),
-        f"rootfs.ubi.{board}": UBI_IMAGE,
-        f"rootfs.ubi.{board}.md5sum": (
-            f"{hashlib.md5(UBI_IMAGE).hexdigest()}  rootfs.ubi.{board}\n".encode()
-        ),
     }
+    if with_ubi:
+        members[f"rootfs.ubi.{board}"] = UBI_IMAGE
+        members[f"rootfs.ubi.{board}.md5sum"] = (
+            f"{hashlib.md5(UBI_IMAGE).hexdigest()}  rootfs.ubi.{board}\n".encode()
+        )
     _write_tar(path, members)
     return path
 
@@ -104,6 +125,10 @@ class FakeNandUBoot:
         erase_part_supported: bool = True,
         size: int = 0x8000000,
         bad_blocks: tuple[int, ...] = (),
+        ubi_avail_pebs: int = 900,
+        ubi_leb: int = LEB,
+        ubi_write_error: bool = False,
+        page_size: int = 2048,
     ) -> None:
         self.commands: list[str] = []
         self.tftp_files: dict[str, bytes] = {}
@@ -115,13 +140,25 @@ class FakeNandUBoot:
         self.erase_part_supported = erase_part_supported
         self.size = size
         self.bad_blocks = bad_blocks
+        # UBI as U-Boot's cmd/ubi.c reports it: what a fresh device can give
+        # its volumes, and what each volume holds.
+        self.ubi_avail_pebs = ubi_avail_pebs
+        self.ubi_leb = ubi_leb
+        self.ubi_attached = False
+        self.page_size = page_size
+        self.volumes: dict[str, int] = {}
+        self.volume_data: dict[str, bytes] = {}
+        self.ubi_write_error = ubi_write_error
 
     def reply(self, command: str) -> str:
         self.commands.append(command)
         prompt = "\nOpenIPC # "
         words = command.split()
         if command == "nand info":
-            return "Device 0: nand0, sector size 128 KiB\n  Page size 2048 b" + prompt
+            return (
+                "Device 0: nand0, sector size 128 KiB\n"
+                f"  Page size      {self.page_size} b\n  OOB size          64 b" + prompt
+            )
         if words[:2] == ["nand", "read.raw"]:
             if int(words[3], 16) >= self.size:
                 return "Offset exceeds device limit" + prompt
@@ -169,6 +206,57 @@ class FakeNandUBoot:
             offset, size = int(words[3], 16), int(words[4], 16)
             self.ram = self.flash[offset][:size].ljust(size, b"\xff")
             return f" {size} bytes read: OK" + prompt
+        if command == "ubi detach":
+            self.ubi_attached = False
+            return prompt
+        if command == "ubi part ubi":
+            if self.ubi_attached:
+                return "UBI partition 'ubi' already selected" + prompt
+            self.ubi_attached = True
+            # The banner of drivers/mtd/ubi/attach.c and build.c, as U-Boot
+            # prints it on a freshly erased partition.
+            return (
+                "ubi0: attaching mtd2\n"
+                "ubi0: scanning is finished\n"
+                "ubi0: empty MTD device detected\n"
+                "ubi0: attached mtd2 (name \"ubi\", size 127 MiB)\n"
+                f"ubi0: PEB size: 131072 bytes (128 KiB), LEB size: {self.ubi_leb} bytes\n"
+                "ubi0: min./max. I/O unit sizes: 2048/2048, sub-page size 2048\n"
+                "ubi0: VID header offset: 2048 (aligned 2048), data offset: 4096\n"
+                "ubi0: good PEBs: 1016, bad PEBs: 0, corrupted PEBs: 0\n"
+                "ubi0: user volume: 0, internal volumes: 1, max. volumes count: 128\n"
+                "ubi0: max/mean erase counter: 1/0, WL threshold: 4096, "
+                "image sequence number: 0\n"
+                f"ubi0: available PEBs: {self.ubi_avail_pebs}, total reserved PEBs: 24, "
+                "PEBs reserved for bad PEB handling: 20" + prompt
+            )
+        if words[:2] == ["ubi", "create"]:
+            want = int(words[3], 16)
+            if not want:
+                lebs = self.ubi_avail_pebs
+                head = f"No size specified -> Using max size ({lebs * self.ubi_leb})\n"
+            else:
+                lebs = -(-want // self.ubi_leb)
+                head = ""
+            head += f"Creating dynamic volume {words[2]} of size {want or lebs * self.ubi_leb}\n"
+            if lebs > self.ubi_avail_pebs or lebs == 0:
+                return (
+                    head + "ubi0 error: ubi_create_volume: not enough PEBs, "
+                    f"only {self.ubi_avail_pebs} available" + prompt
+                )
+            self.ubi_avail_pebs -= lebs
+            self.volumes[words[2]] = lebs
+            return head + prompt
+        if words[:2] == ["ubi", "write"]:
+            name, size = words[3], int(words[4], 16)
+            if self.ubi_write_error:
+                return "ubi0 error: ubi_io_write: error -5 while writing" + prompt
+            self.volume_data[name] = self.ram[:size]
+            return f"{size} bytes written to volume {name}" + prompt
+        if words[:2] == ["ubi", "read"]:
+            name, size = words[3], int(words[4], 16)
+            self.ram = self.volume_data[name][:size]
+            return f"Read {size} bytes from volume {name} to {words[2]}" + prompt
         if command == "saveenv":
             return "Saving Environment to NAND...\nWriting to NAND... OK" + prompt
         if command == "reset":
@@ -709,3 +797,290 @@ class TestUbiNandPlanProblem:
         assert ubi_nand_plan_problem(
             0x1000000, 0x20000, (0x200000,), writes_boot=False, ubi_len=room + 1,
         )
+
+
+# --- NAND packages without rootfs.ubi (OpenIPC/firmware#3253) ---------------
+
+EXPECTED_UBIFS_ROOTFS = [
+    f"tftpboot 0x{RAM:x} r",
+    f"crc32 0x{RAM:x} 0x{len(UBIFS_IMAGE):x}",
+    "ubi detach",
+    "printenv mtdparts",
+    "nand erase.part ubi",
+    "ubi part ubi",
+    f"ubi create rootfs 0x{len(UBIFS_IMAGE) + 0x400000:x} d",
+    "ubi create rootfs_data 0 d",
+    f"ubi write 0x{RAM:x} rootfs 0x{len(UBIFS_IMAGE):x}",
+    f"ubi read 0x{RAM:x} rootfs 0x{len(UBIFS_IMAGE):x}",
+    f"crc32 0x{RAM:x} 0x{len(UBIFS_IMAGE):x}",
+]
+
+
+def _ubifs_install(monkeypatch, tmp_path, device, **kw):
+    from defib.firmware import get_cache_dir
+    from defib.install.orchestrator import run_install
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr("sys.platform", "linux")
+    (get_cache_dir() / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
+    _patch_install(monkeypatch, device)
+    return run_install(
+        InstallRequest(
+            chip="hi3519dv500:dmeb",
+            firmware_path=str(
+                _nand_package(tmp_path / "openipc.hi3519dv500-nand-ultimate.tgz",
+                              board="hi3519dv500", with_ubi=False)
+            ),
+            port="COM5",
+            nic="eth0",
+            nand=True,
+            output="json",
+            **kw,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_ubifs_only_package_goes_into_rootfs_and_rootfs_data_volumes(
+    monkeypatch, tmp_path,
+):
+    """What U-Boot's urwrite does on empty flash: rootfs of the image plus
+    4 MiB, rootfs_data taking the rest, the image written into rootfs."""
+    device = FakeNandUBoot()
+    await _ubifs_install(monkeypatch, tmp_path, device)
+
+    rootfs_at = device.commands.index(f"tftpboot 0x{RAM:x} r")
+    assert device.commands[rootfs_at:rootfs_at + len(EXPECTED_UBIFS_ROOTFS)] == (
+        EXPECTED_UBIFS_ROOTFS
+    )
+    assert device.volume_data["rootfs"] == UBIFS_IMAGE
+    assert device.volumes["rootfs"] == -(-(len(UBIFS_IMAGE) + 0x400000) // LEB)
+    assert device.volumes["rootfs_data"] == 900 - device.volumes["rootfs"]
+    assert device.tftp_files["r"] == UBIFS_IMAGE
+    # No raw write into the ubi partition: UBI places the blocks.
+    assert not any(c.startswith("nand write.trimffs") for c in device.commands)
+    assert device.flash[0x0] == pad_to_size(b"D" * 0x5FC00, 0xC0000)
+    assert device.env["ethaddr"] == FACTORY_MAC
+
+
+@pytest.mark.asyncio
+async def test_a_ubifs_volume_takes_the_exact_size_when_4_mib_more_leaves_no_rootfs_data(
+    monkeypatch, tmp_path,
+):
+    # The image plus 4 MiB would fit, but take the last block: rootfs_data
+    # could then not be made, after the erase.
+    roomy = -(-(len(UBIFS_IMAGE) + 0x400000) // LEB)
+    device = FakeNandUBoot(ubi_avail_pebs=roomy)
+    await _ubifs_install(monkeypatch, tmp_path, device)
+    assert device.commands.count("ubi create rootfs 0x1000 d") == 1
+    assert not any("0x401000" in c for c in device.commands)
+    assert device.volumes == {"rootfs": 1, "rootfs_data": roomy - 1}
+    assert device.volume_data["rootfs"] == UBIFS_IMAGE
+
+
+@pytest.mark.asyncio
+async def test_a_ubifs_volume_gets_the_headroom_when_one_block_is_left_after_it(
+    monkeypatch, tmp_path,
+):
+    roomy = -(-(len(UBIFS_IMAGE) + 0x400000) // LEB)
+    device = FakeNandUBoot(ubi_avail_pebs=roomy + 1)
+    await _ubifs_install(monkeypatch, tmp_path, device)
+    assert device.volumes == {"rootfs": roomy, "rootfs_data": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_device_leb_other_than_the_images_stops_before_any_volume(
+    monkeypatch, tmp_path,
+):
+    device = FakeNandUBoot(ubi_leb=LEB - 2048)
+    with pytest.raises((typer.Exit, RuntimeError)):
+        await _ubifs_install(monkeypatch, tmp_path, device)
+    assert not any(c.startswith(("ubi create", "ubi write")) for c in device.commands)
+
+
+@pytest.mark.asyncio
+async def test_a_ubifs_image_for_other_pages_stops_the_install_before_any_erase(
+    monkeypatch, tmp_path,
+):
+    device = FakeNandUBoot(page_size=4096)
+    with pytest.raises(typer.Exit):
+        await _ubifs_install(monkeypatch, tmp_path, device)
+    assert _wrote_or_erased(device) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ubi_write_fails_the_install(monkeypatch, tmp_path):
+    device = FakeNandUBoot(ubi_write_error=True)
+    with pytest.raises((typer.Exit, RuntimeError)):
+        await _ubifs_install(monkeypatch, tmp_path, device)
+    assert not any(c.startswith("ubi read") for c in device.commands)
+    assert "saveenv" not in device.commands
+
+
+@pytest.mark.asyncio
+async def test_a_ubifs_image_too_big_for_the_chip_stops_the_install_before_any_erase(
+    monkeypatch, tmp_path,
+):
+    bad = tuple(range(0x100000, 0x1000000 - 0x20000, 0x20000))
+    device = FakeNandUBoot(size=0x1000000, bad_blocks=bad)
+    with pytest.raises(typer.Exit):
+        await _ubifs_install(monkeypatch, tmp_path, device)
+    assert _wrote_or_erased(device) == []
+    assert not any(c.startswith("ubi ") for c in device.commands)
+
+
+def test_a_package_with_both_images_still_installs_rootfs_ubi(tmp_path):
+    bundle = load_firmware_bundle(
+        _nand_package(tmp_path / "p.tgz"), ubi_only=True, boards={"hi3516ev300"},
+    )
+    assert bundle.rootfs_name == "rootfs.ubi.hi3516ev300"
+    assert not bundle.ubifs
+
+
+def test_a_ubifs_only_package_gives_its_ubifs_image(tmp_path):
+    bundle = load_firmware_bundle(
+        _nand_package(tmp_path / "p.tgz", board="hi3519dv500", with_ubi=False),
+        ubi_only=True, boards={"hi3519dv500"},
+    )
+    assert bundle.ubifs
+    assert bundle.rootfs_name == "rootfs.ubifs.hi3519dv500"
+    assert bundle.rootfs == UBIFS_IMAGE
+
+
+def test_a_ubifs_only_package_for_another_board_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="another board"):
+        load_firmware_bundle(
+            _nand_package(tmp_path / "p.tgz", board="hi3516ev300", with_ubi=False),
+            ubi_only=True, boards={"hi3519dv500"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("image", "md5", "match"),
+    [
+        (b"\x00" * 4096, None, "not a UBIFS image"),
+        (UBIFS_IMAGE, "0" * 32, "MD5 mismatch"),
+    ],
+)
+def test_a_bad_ubifs_image_is_rejected(tmp_path, image, md5, match):
+    members = {"rootfs.ubifs.hi3519dv500": image}
+    if md5:
+        members["rootfs.ubifs.hi3519dv500.md5sum"] = (
+            f"{md5}  rootfs.ubifs.hi3519dv500\n".encode()
+        )
+    _write_tar(tmp_path / "p.tgz", members)
+    with pytest.raises(ValueError, match=match):
+        load_firmware_bundle(tmp_path / "p.tgz", ubi_only=True, boards={"hi3519dv500"})
+
+
+class TestUbifsRoom:
+    def test_the_released_hi3519dv500_ubifs_fits_a_128_mib_chip(self):
+        from defib.install.layout import ubi_nand_plan_problem, ubifs_volume_pebs
+
+        # rootfs.ubifs.hi3519dv500 of the 2026-12-16 nightly: 22093824 bytes,
+        # its superblock giving min. I/O 2048 and LEB 126976.
+        need = ubifs_volume_pebs(22093824, 0x8000000, 0x20000, 0, 126976)
+        # 174 LEBs (the superblock's leb_cnt), rootfs_data 1, UBI 4, 20
+        # reserved for bad blocks.
+        assert need == 174 + 1 + 4 + 20
+        assert ubi_nand_plan_problem(
+            0x8000000, 0x20000, (), writes_boot=True, ubi_len=None,
+            ubifs=_ubifs(size=22093824), page_size=2048,
+        ) is None
+
+    def test_bad_blocks_already_there_come_out_of_the_reserve(self):
+        from defib.install.layout import ubifs_volume_pebs
+
+        assert ubifs_volume_pebs(0x100000, 0x8000000, 0x20000, 5, LEB) == (
+            ubifs_volume_pebs(0x100000, 0x8000000, 0x20000, 0, LEB) - 5
+        )
+
+    def test_an_image_one_block_too_big_is_refused(self):
+        from defib.install.layout import ubi_nand_plan_problem, ubifs_volume_pebs
+
+        size, erase = 0x1000000, 0x20000
+        good = (size - 0x100000) // erase
+        overhead = ubifs_volume_pebs(1, size, erase, 0, LEB) - 1
+        fits = (good - overhead) * LEB
+        assert ubi_nand_plan_problem(
+            size, erase, (), writes_boot=False, ubi_len=None, ubifs=_ubifs(size=fits),
+        ) is None
+        problem = ubi_nand_plan_problem(
+            size, erase, (), writes_boot=False, ubi_len=None,
+            ubifs=_ubifs(size=fits + 1),
+        )
+        assert problem and "Nothing was erased" in problem
+
+    @pytest.mark.parametrize(
+        ("min_io", "leb", "erase", "page", "ok"),
+        [
+            (2048, 0x20000 - 4096, 0x20000, 2048, True),
+            (2048, 0x20000 - 2048, 0x20000, 2048, True),  # sub-pages: one page
+            (4096, 0x40000 - 8192, 0x40000, 4096, True),
+            (2048, 0x20000 - 4096, 0x20000, 4096, False),  # other pages
+            (2048, 0x20000 - 4096, 0x40000, 2048, False),  # other blocks
+            (2048, 0x20000 - 4096, 0x20000, None, True),  # page size unknown
+            (2048, 0x20000 - 8192, 0x20000, None, False),
+        ],
+    )
+    def test_the_image_must_suit_the_chip(self, min_io, leb, erase, page, ok):
+        from defib.install.layout import ubifs_geometry_problem
+
+        problem = ubifs_geometry_problem(_ubifs(min_io, leb), erase, page)
+        assert (problem is None) is ok
+        if problem:
+            assert "Nothing was erased" in problem
+
+    def test_an_image_without_a_superblock_is_refused(self):
+        from defib.install.layout import ubi_nand_plan_problem
+
+        problem = ubi_nand_plan_problem(
+            0x8000000, 0x20000, (), writes_boot=False, ubi_len=None,
+            ubifs=b"\x31\x18\x10\x06" + b"\x00" * 4092,
+        )
+        assert problem and "superblock" in problem
+
+
+class TestUbootUbiError:
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "ubi0 error: ubi_create_volume: not enough PEBs, only 3 available",
+            "Partition ubi not found!",
+            "UBI init error 22",
+            "No space left in UBI device!",
+            "size > volume size! Aborting!",
+            "Couldnt or partially wrote data",
+            "Volume rootfs not found!",
+        ],
+    )
+    def test_failures(self, response):
+        from defib.install.layout import uboot_ubi_error
+
+        assert uboot_ubi_error(f"ubi x\n{response}\nOpenIPC # ") == response
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "Creating dynamic volume rootfs of size 26288128",
+            "22093824 bytes written to volume rootfs",
+            "Read 22093824 bytes from volume rootfs to 0000000042000000",
+            "ubi0: attached mtd2 (name \"ubi\", size 127 MiB)",
+            "ubi0: good PEBs: 1016, bad PEBs: 1, corrupted PEBs: 0",
+            "ubi0: available PEBs: 992, total reserved PEBs: 24, "
+            "PEBs reserved for bad PEB handling: 20",
+            "ubi0: fixable bit-flip detected at PEB 17",
+        ],
+    )
+    def test_success(self, response):
+        from defib.install.layout import uboot_ubi_error
+
+        assert uboot_ubi_error(f"{response}\nOpenIPC # ") is None
+
+
+def test_ubi_attach_info_reads_the_fresh_attach_banner():
+    from defib.install.layout import ubi_attach_info
+
+    banner = FakeNandUBoot(ubi_avail_pebs=992).reply("ubi part ubi")
+    assert ubi_attach_info(banner) == (992, LEB)
+    assert ubi_attach_info("UBI partition 'ubi' already selected") is None

@@ -19,7 +19,11 @@ from defib.install.layout import (
     NAND_LAYOUT,
     NAND_UBI_LAYOUT,
     NAND_UBI_OFFSET,
+    UBIFS_ROOTFS_HEADROOM,
+    ubi_attach_info,
     ubi_nand_plan_problem,
+    ubifs_geometry,
+    uboot_ubi_error,
     STANDARD_NOR_BOOT_AREA,
     align_up,
     detect_nor_size_mb,
@@ -318,7 +322,8 @@ async def run_install(request: InstallRequest) -> None:
     if output == "human":
         if ubi_layout:
             console.print("  Kernel: [cyan]inside the UBI image (/boot/fitImage)[/cyan]")
-            console.print(f"  UBI:    [cyan]{rootfs_name}[/cyan] ({len(rootfs_data)} bytes)")
+            kind = "UBIFS" if firmware.ubifs else "UBI:  "
+            console.print(f"  {kind}: [cyan]{rootfs_name}[/cyan] ({len(rootfs_data)} bytes)")
         elif split:
             console.print(
                 f"  Image:  [cyan]{rootfs_name}[/cyan] ({len(rootfs_data)} bytes; "
@@ -900,7 +905,13 @@ async def run_install(request: InstallRequest) -> None:
             nand_geometry.erase_size,
             nand_geometry.bad_blocks,
             writes_boot="uboot" in stage_set,
-            ubi_len=len(rootfs_data) if "rootfs" in stage_set else None,
+            ubi_len=(
+                len(rootfs_data)
+                if "rootfs" in stage_set and not firmware.ubifs
+                else None
+            ),
+            ubifs=rootfs_data if "rootfs" in stage_set and firmware.ubifs else None,
+            page_size=nand_geometry.page_size,
         )
         if problem:
             await close_and_fail(f"Refusing the install: {problem}")
@@ -1436,31 +1447,12 @@ async def run_install(request: InstallRequest) -> None:
                     "kernel", tftp_alias["kernel"], kernel_data, k_off, k_sz
                 )
 
-            async def flash_ubi_image() -> None:
-                """Write the whole UBI image to the ubi partition (UBI layout).
+            async def erase_ubi_partition() -> None:
+                """Erase the ubi partition, 0x100000 to the end of the chip.
 
-                UBI tolerates bad blocks being skipped (it identifies PEBs by
-                their EC/VID headers, not position), so the image goes in raw.
-                ``write.trimffs`` is mandatory: a plain ``nand write`` would
-                program the image's 0xFF padding pages, and UBIFS programming
-                them again later breaks their ECC (OpenIPC/firmware#2519).
+                Checks first that the live mtdparts puts it there, and that
+                the image fits what the erase reports.
                 """
-                if output == "human":
-                    console.print(
-                        f"\n  [bold]Flashing UBI image[/bold] → 0x{NAND_UBI_OFFSET:X}"
-                        f" ({len(rootfs_data)} bytes)"
-                    )
-                ram_crc = await _verify_tftp_ram(
-                    "rootfs (UBI)", tftp_alias["rootfs"], rootfs_data,
-                )
-                if output == "human":
-                    if ram_crc is None:
-                        console.print(
-                            "    TFTP transfer accepted; U-Boot CRC32 unavailable"
-                        )
-                    else:
-                        console.print(f"    TFTP CRC verified: {ram_crc:08X}")
-
                 # Erase the whole ubi partition, so chips larger than 128 MiB
                 # lose every stale block. `nand erase.part ubi` is preferred but
                 # only when the live mtdparts provably puts ubi at 0x100000;
@@ -1522,7 +1514,7 @@ async def run_install(request: InstallRequest) -> None:
                         )
                     if len(rootfs_data) > erase_size:
                         raise RuntimeError(
-                            f"UBI image is {len(rootfs_data)} bytes, larger than the "
+                            f"{rootfs_name} is {len(rootfs_data)} bytes, larger than the "
                             f"0x{erase_size:X}-byte ubi partition"
                         )
                 if output == "human":
@@ -1532,6 +1524,35 @@ async def run_install(request: InstallRequest) -> None:
                     console.print(
                         f"    Erased ubi: 0x{NAND_UBI_OFFSET:X}, {size_note}"
                     )
+
+            async def tftp_rootfs_to_ram(label: str) -> None:
+                if output == "human":
+                    console.print(
+                        f"\n  [bold]Flashing {label}[/bold] → 0x{NAND_UBI_OFFSET:X}"
+                        f" ({len(rootfs_data)} bytes)"
+                    )
+                ram_crc = await _verify_tftp_ram(
+                    f"rootfs ({label})", tftp_alias["rootfs"], rootfs_data,
+                )
+                if output == "human":
+                    if ram_crc is None:
+                        console.print(
+                            "    TFTP transfer accepted; U-Boot CRC32 unavailable"
+                        )
+                    else:
+                        console.print(f"    TFTP CRC verified: {ram_crc:08X}")
+
+            async def flash_ubi_image() -> None:
+                """Write the whole UBI image to the ubi partition (UBI layout).
+
+                UBI tolerates bad blocks being skipped (it identifies PEBs by
+                their EC/VID headers, not position), so the image goes in raw.
+                ``write.trimffs`` is mandatory: a plain ``nand write`` would
+                program the image's 0xFF padding pages, and UBIFS programming
+                them again later breaks their ECC (OpenIPC/firmware#2519).
+                """
+                await tftp_rootfs_to_ram("UBI image")
+                await erase_ubi_partition()
 
                 write_resp = await _cmd(
                     f"nand write.trimffs 0x{ram_addr:x} 0x{NAND_UBI_OFFSET:x} "
@@ -1577,12 +1598,105 @@ async def run_install(request: InstallRequest) -> None:
                 if output == "human":
                     console.print("  [green]UBI image OK[/green]")
 
+            async def ubi_cmd(cmd: str, timeout: float, done: str | None) -> str:
+                """Run a ``ubi`` command; fail on an error line, or unless it
+                printed ``done`` (attaching has no one line it always prints)."""
+                resp = await _cmd(cmd, timeout=timeout)
+                problem = uboot_ubi_error(resp)
+                if problem or (done is not None and done.lower() not in resp.lower()):
+                    raise RuntimeError(
+                        f"{cmd} failed: {(problem or resp.strip())[-200:]}"
+                    )
+                return resp
+
+            async def flash_ubifs_volume() -> None:
+                """Put rootfs.ubifs into a fresh UBI device, as U-Boot's urwrite does.
+
+                A NAND package without rootfs.ubi (OpenIPC/firmware#3253) is
+                installed the way OpenIPC U-Boot's ``fwupd`` installs it: a
+                ``rootfs`` volume of the image's size plus 4 MiB (the exact
+                size when that does not fit), ``rootfs_data`` taking the rest,
+                and the image written into ``rootfs``. The partition is erased
+                first, so the device starts empty and ``ubi part`` formats it.
+                ``ubi write`` goes through UBI, which maps around bad blocks.
+                """
+                await tftp_rootfs_to_ram("UBIFS into the rootfs volume")
+                # A UBI device U-Boot attached earlier would outlive the erase:
+                # ``ubi part`` would then answer "already selected" and keep
+                # its stale view. Detaching with nothing attached is a no-op.
+                await _cmd_result("ubi detach", timeout=30.0, allow_failure=True)
+                await erase_ubi_partition()
+
+                size = len(rootfs_data)
+                part_resp = await ubi_cmd("ubi part ubi", 300.0, None)
+                if "already selected" in part_resp:
+                    raise RuntimeError(
+                        "ubi part ubi kept a UBI device attached before the erase"
+                    )
+                # Size rootfs from what the fresh device reports: the image
+                # plus urwrite's 4 MiB when that still leaves rootfs_data a
+                # block, else the image alone (the pre-erase check made sure
+                # that fits), so rootfs_data is never left without room.
+                image_leb = ubifs_geometry(rootfs_data)[1]
+                rootfs_size = size
+                attach = ubi_attach_info(part_resp)
+                if attach is not None:
+                    avail, leb = attach
+                    if leb != image_leb:
+                        raise RuntimeError(
+                            f"UBI on this NAND has {leb}-byte LEBs; {rootfs_name} "
+                            f"is made for {image_leb}"
+                        )
+                    roomy_lebs = -(-(size + UBIFS_ROOTFS_HEADROOM) // leb)
+                    if roomy_lebs + 1 <= avail:
+                        rootfs_size = size + UBIFS_ROOTFS_HEADROOM
+                await ubi_cmd(
+                    f"ubi create rootfs 0x{rootfs_size:x} d", 120.0,
+                    "Creating dynamic volume",
+                )
+                await ubi_cmd(
+                    "ubi create rootfs_data 0 d", 120.0, "Creating dynamic volume"
+                )
+                await ubi_cmd(
+                    f"ubi write 0x{ram_addr:x} rootfs 0x{size:x}", 600.0,
+                    "written to volume rootfs",
+                )
+                if output == "human":
+                    console.print(
+                        f"    Volumes: rootfs, rootfs_data; wrote {size} bytes to rootfs"
+                    )
+
+                # Read the volume back through UBI and compare CRCs.
+                if crc32_available:
+                    await ubi_cmd(
+                        f"ubi read 0x{ram_addr:x} rootfs 0x{size:x}", 600.0,
+                        "bytes from volume rootfs",
+                    )
+                    crc_resp = await _cmd(
+                        f"crc32 0x{ram_addr:x} 0x{size:x}",
+                        timeout=_crc_timeout_for_size(size),
+                    )
+                    flash_crc = parse_uboot_crc32(crc_resp)
+                    expected_crc = zlib.crc32(rootfs_data) & 0xFFFFFFFF
+                    if flash_crc != expected_crc:
+                        got = "none" if flash_crc is None else f"{flash_crc:08X}"
+                        raise RuntimeError(
+                            "rootfs volume verify failed: "
+                            f"expected={expected_crc:08X} got={got}"
+                        )
+                    if output == "human":
+                        console.print(f"    Volume verified: {flash_crc:08X}")
+                if output == "human":
+                    console.print("  [green]rootfs volume OK[/green]")
+
             # Legacy split layout: raw UBI images must be written through UBI
             # rather than ``nand write`` because bad-block skipping would shift
             # UBIFS data.
             from defib.ubi import extract_ubifs, is_ubi_image
 
-            if "rootfs" in stage_set and ubi_layout:
+            if "rootfs" in stage_set and ubi_layout and firmware.ubifs:
+                await flash_ubifs_volume()
+            elif "rootfs" in stage_set and ubi_layout:
                 await flash_ubi_image()
             elif "rootfs" in stage_set and nand and is_ubi_image(rootfs_data):
                 if output == "human":
@@ -1652,7 +1766,7 @@ async def run_install(request: InstallRequest) -> None:
 
             if "rootfs-data" in stage_set and ubi_layout and output == "human":
                 if "rootfs" in stage_set:
-                    note = "the UBI image just written carries an empty rootfs_data volume"
+                    note = "the rootfs stage left an empty rootfs_data volume"
                 else:
                     note = "the existing rootfs_data UBI volume is left untouched"
                 console.print(f"\n  [bold]rootfs-data[/bold]: {note}. Nothing to do.")
