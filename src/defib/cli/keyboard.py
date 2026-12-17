@@ -84,6 +84,23 @@ def read_available_keys() -> bytes:
 
 
 def _read_windows() -> bytes:
+    """The console's keystrokes, or what a pipe or file on stdin holds.
+
+    msvcrt.kbhit() only ever sees the console's keyboard, so with stdin
+    redirected (`echo printenv | defib burn ... -t`) it is always false and
+    nothing reached the board (#139). A redirected stdin is read as a stream
+    instead, still without waiting.
+    """
+    try:
+        console = sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return b""
+    if not console:
+        return _read_windows_stream()
+    return _read_windows_console()
+
+
+def _read_windows_console() -> bytes:
     try:
         import msvcrt
     except ImportError:  # pragma: no cover - only absent off Windows
@@ -97,6 +114,57 @@ def _read_windows() -> bytes:
             continue
         out += char
     return bytes(out)
+
+
+def _read_windows_stream() -> bytes:
+    """What a pipe or file redirected to stdin holds, without waiting.
+
+    A pipe's waiting byte count comes from PeekNamedPipe, so only what is
+    there is read; a regular file never blocks, so a bounded read is safe.
+    Anything else -- a broken pipe, a device -- reads as nothing.
+    """
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return b""
+    waiting = _windows_stream_waiting(fd)
+    if waiting == 0:
+        return b""
+    want = _MAX_BYTES_PER_POLL if waiting is None else min(waiting, _MAX_BYTES_PER_POLL)
+    try:
+        return os.read(fd, want)
+    except OSError:
+        return b""
+
+
+_FILE_TYPE_DISK = 0x0001
+_FILE_TYPE_PIPE = 0x0003
+
+
+def _windows_stream_waiting(fd: int) -> int | None:
+    """Bytes a read of fd returns at once: the count in a pipe, None for a
+    regular file (any read returns at once), 0 for anything else or on error.
+    """
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+        kernel32 = getattr(ctypes, "windll").kernel32
+        kind = kernel32.GetFileType(handle)
+        if kind == _FILE_TYPE_DISK:
+            return None
+        if kind != _FILE_TYPE_PIPE:
+            return 0
+        waiting = wintypes.DWORD()
+        # Fails once the writer has closed its end: that is EOF, nothing to read.
+        if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(waiting), None):
+            return 0
+        return int(waiting.value)
+    except Exception as exc:  # noqa: BLE001 - a poll must never raise
+        logger.debug("cannot peek redirected stdin: %s", exc)
+        return 0
 
 
 def _read_posix() -> bytes:
