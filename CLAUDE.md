@@ -184,19 +184,16 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
   filename-based partition routing, plus temporary static-IP management and
   U-Boot device discovery.
 - **Firmware** (`src/defib/firmware.py`) — downloads OpenIPC releases from
-  GitHub, caches under `XDG_CACHE_HOME`. Most chips use one
-  `u-boot-<chip>-universal.bin`; the SoCs in `PER_FLASH_TYPE_UBOOT` (the
-  u-boot-xmedia ones: hi3516ev200/ev300, hi3518ev300, hi3516dv200,
-  gk7205v500/v510/v530; and the OpenIPC/u-boot gk7202v300, gk7205v200/v300,
-  gk7605v100, gk7201v200, hi3516cv300, hi3516ev100 -- ev100 has no NAND build;
-  and the classic HiSilicon parts in `CLASSIC_SPLIT_SOCS`: hi3516av100/av200/
-  av300, cv100/cv200/cv500, dv100/dv300, hi3518cv100/ev100/ev200, hi3519v101,
-  hi3520dv200)
-  publish `u-boot-<chip>-nor.bin` and `-nand.bin` instead, so
-  callers pass `flash_type` (NOR when unknown). `NOR_ONLY_UBOOT` have no NAND
-  build; `LEGACY_NAND_UBOOT` (av100, av200, dv100, hi3518ev200) publish NAND
-  firmware without a `-nand.bin`, so NAND keeps their `-universal` U-Boot and
-  the legacy layout (`uses_ubi_nand`). A board variant in
+  GitHub, caches under `XDG_CACHE_HOME`. The bare-U-Boot SoCs in
+  `PER_FLASH_TYPE_UBOOT` (the u-boot-xmedia ones: hi3516ev200/ev300,
+  hi3518ev300, hi3516dv200, gk7205v500/v510/v530; and the OpenIPC/u-boot
+  gk7202v300, gk7205v200/v300, gk7605v100, gk7201v200, hi3516cv300,
+  hi3516ev100, gm8126, hi3518av100, hi3536cv100/dv100, t40a/n/xp; and the
+  classic HiSilicon parts in `CLASSIC_SPLIT_SOCS`: hi3516av100/av200/av300,
+  cv100/cv200/cv500, dv100/dv300, hi3518cv100/ev100/ev200, hi3519v101,
+  hi3520dv200) publish `u-boot-<chip>-nor.bin` and `-nand.bin`, so callers
+  pass `flash_type` (NOR when unknown). `NOR_ONLY_UBOOT` have no NAND build.
+  A board variant in
   `CLASSIC_UBOOT_VARIANTS` (the HiWatch DS-I203) keeps its pinned image and
   the fixed slots whatever its SoC moved to. On NAND the others install the
   UBI-only layout (`NAND_UBI_LAYOUT` in `install/layout.py`: 768k boot, 256k

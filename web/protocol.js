@@ -270,15 +270,11 @@ const FW_RELEASE_API =
 const FW_DIRECT_BASE =
   'https://github.com/OpenIPC/firmware/releases/download/latest';
 
-// Asset name → chip, e.g. u-boot-gk7205v300-universal.bin → gk7205v300.
-// The u-boot-xmedia SoCs, and the gk7205v200 family and hi3516cv300/hi3516ev100
-// from OpenIPC/u-boot, publish per flash type instead (-nor.bin, -nand.bin); a
-// recovery loads U-Boot into RAM and needs no flash layout, so it takes the
-// -nor one, as `defib burn` does without --nand. The -universal images still
-// published for them are older builds (2016.11 on Goke, 2010.06 on cv300/ev100)
-// that do not scan the flash: once their environment is wiped they fall back to
-// the 8 MB slots, and they cannot boot the split NOR layout.
-const FW_ASSET_RE = /^u-boot-(.+)-(universal|nor)\.bin$/;
+// Asset name → chip, e.g. u-boot-gk7205v300-nor.bin → gk7205v300. U-Boot is
+// published per flash type (-nor.bin, -nand.bin); a recovery loads U-Boot into
+// RAM and needs no flash layout, so it takes the -nor one, as `defib burn`
+// does without --nand.
+const FW_ASSET_RE = /^u-boot-(.+)-nor\.bin$/;
 const XMEDIA_SOCS = new Set([
   'hi3516ev200', 'hi3516ev300', 'hi3518ev300', 'hi3516dv200',
   'gk7205v500', 'gk7205v510', 'gk7205v530',
@@ -293,11 +289,12 @@ const XMEDIA_SOCS = new Set([
   'hi3519v101',
   // The Hi3520D DVR/NVR die, likewise (its -nor build needs OpenIPC/u-boot#226).
   'hi3520dv200',
+  'hi3518av100', 'hi3536cv100', 'hi3536dv100',
 ]);
 
 /** The published U-Boot a firmware name resolves to. */
 function fwAssetName(name) {
-  return XMEDIA_SOCS.has(name) ? `u-boot-${name}-nor.bin` : `u-boot-${name}-universal.bin`;
+  return `u-boot-${name}-nor.bin`;
 }
 
 // Chip aliases: chips whose U-Boot binary is published under another name.
@@ -324,9 +321,7 @@ function parseReleaseAssets(release) {
   const out = new Map();
   for (const asset of (release && release.assets) || []) {
     const m = FW_ASSET_RE.exec(asset.name || '');
-    // Only the asset this chip is meant to load: a stale -universal image of
-    // an xmedia SoC must not stand in for its -nor one.
-    if (!m || asset.name !== fwAssetName(m[1])) continue;
+    if (!m) continue;
     out.set(m[1], {
       name: asset.name,
       url: `${FW_DIRECT_BASE}/${asset.name}`,

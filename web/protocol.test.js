@@ -423,8 +423,7 @@ describe('SoC Lists', () => {
 // ================================================================
 
 // Trimmed shape of api.github.com .../releases/tags/latest. The gk7205v300
-// entry carries a real asset's digest and size (taken from its former
-// -universal image); gk7205v300 now loads its -nor build.
+// entry carries a real asset's digest and size.
 const RELEASE_FIXTURE = {
   tag_name: 'latest',
   assets: [
@@ -433,7 +432,7 @@ const RELEASE_FIXTURE = {
       size: 256459,
       digest: 'sha256:0160bbcb7b8e40a13abbc96d34bc26575534e0ea0d6cc4a5b947ce0bd55ce3dc',
     },
-    { name: 'u-boot-hi3536dv100-universal.bin', size: 262144, digest: null },
+    { name: 'u-boot-hi3536dv100-nor.bin', size: 170804, digest: null },
     // Non-U-Boot assets and the CV6xx boot images must be ignored.
     { name: 'openipc.hi3516ev300-nor-ultimate.tgz', size: 10315993, digest: 'sha256:' + 'a'.repeat(64) },
     { name: 'boot-hi3516cv608-nor.bin', size: 241664, digest: 'sha256:' + 'b'.repeat(64) },
@@ -491,7 +490,7 @@ describe('fwNameForChip', () => {
 });
 
 describe('fwSourceUrls', () => {
-  const url = `${FW_DIRECT_BASE}/u-boot-gk7205v300-universal.bin`;
+  const url = `${FW_DIRECT_BASE}/u-boot-gk7205v300-nor.bin`;
 
   it('tries the direct GitHub URL first', () => {
     assert.equal(fwSourceUrls(url)[0].url, url);
@@ -555,7 +554,7 @@ describe('bytesToHex', () => {
 // ================================================================
 
 const PROXY_BASE = 'https://cors-proxy.joseph-nef.workers.dev';
-const TARGET = `${FW_DIRECT_BASE}/u-boot-gk7205v300-universal.bin`;
+const TARGET = `${FW_DIRECT_BASE}/u-boot-gk7205v300-nor.bin`;
 
 describe('proxySignatureMessage', () => {
   it('is `floor(t/300):url`, matching the worker', () => {
@@ -681,19 +680,22 @@ describe('splUploadSize', () => {
     assert.equal(splUploadSize(image(0x52F0), 'hi3516cv500', 0x6000), 0x5000);
     assert.equal(splUploadSize(image(0x7000), 'hi3519v101', 0x4F00), 0x7000);
   });
-  it('sends the profile length for a -universal image', () => {
-    assert.equal(splUploadSize(image(0x4C00), 'hi3536cv100', 0x3B00), 0x3B00);
-    assert.equal(splUploadSize(image(0x7000), 'hi3536dv100', 0x4F00), 0x4F00);
+  it('sends the hi3536dv100 -nor first stage past 0x5000, up to its payload', () => {
+    assert.equal(splUploadSize(image(0x64E4), 'hi3536dv100', 0x5000), 0x6400);
+    assert.equal(splUploadSize(image(0x5B64), 'hi3536cv100', 0x5000), 0x5800);
+  });
+  it('sends the profile length for a chip OpenIPC builds no U-Boot for', () => {
+    assert.equal(splUploadSize(image(0x7000), 'hi3716mv300', 0x4F00), 0x4F00);
   });
 });
 
 describe('fwAssetName', () => {
   const { fwAssetName, parseReleaseAssets } = require('./protocol.js');
-  it('names the -nor build for u-boot-xmedia SoCs, -universal otherwise', () => {
+  it('names the -nor build', () => {
     assert.equal(fwAssetName('hi3516ev300'), 'u-boot-hi3516ev300-nor.bin');
     assert.equal(fwAssetName('gk7205v510'), 'u-boot-gk7205v510-nor.bin');
     assert.equal(fwAssetName('gk7205v300'), 'u-boot-gk7205v300-nor.bin');
-    assert.equal(fwAssetName('hi3536dv100'), 'u-boot-hi3536dv100-universal.bin');
+    assert.equal(fwAssetName('hi3536dv100'), 'u-boot-hi3536dv100-nor.bin');
     assert.equal(fwAssetName('hi3516cv300'), 'u-boot-hi3516cv300-nor.bin');
     assert.equal(fwAssetName('hi3516ev100'), 'u-boot-hi3516ev100-nor.bin');
   });
@@ -703,7 +705,6 @@ describe('fwAssetName', () => {
       'hi3518cv100', 'hi3518ev100', 'hi3518ev200', 'hi3519v101', 'hi3520dv200']) {
       assert.equal(fwAssetName(soc), `u-boot-${soc}-nor.bin`);
     }
-    assert.equal(fwAssetName('hi3536dv100'), 'u-boot-hi3536dv100-universal.bin');
     const idx = parseReleaseAssets({ assets: [
       { name: 'u-boot-hi3516cv100-universal.bin', size: 1, digest: null },
       { name: 'u-boot-hi3516cv100-nor.bin', size: 2, digest: null },

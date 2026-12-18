@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from defib.firmware import (
-    AVAILABLE_FIRMWARE,
     CLASSIC_UBOOT_VARIANTS,
     PER_FLASH_TYPE_UBOOT,
     BOOT_IMAGE_VARIANTS,
@@ -39,7 +38,7 @@ class TestFirmwareUrl:
 
     def test_url_format(self):
         url = firmware_url("hi3536dv100")
-        assert url == "https://github.com/OpenIPC/firmware/releases/download/latest/u-boot-hi3536dv100-universal.bin"
+        assert url == "https://github.com/OpenIPC/firmware/releases/download/latest/u-boot-hi3536dv100-nor.bin"
 
 
 class TestHasFirmware:
@@ -58,14 +57,11 @@ class TestHasFirmware:
 
 class TestAvailableFirmware:
     def test_at_least_20_chips(self):
-        assert len(AVAILABLE_FIRMWARE | PER_FLASH_TYPE_UBOOT) >= 20
+        assert len(PER_FLASH_TYPE_UBOOT) >= 20
 
     def test_common_chips_included(self):
         for chip in ["hi3536cv100", "hi3536dv100"]:
-            assert chip in AVAILABLE_FIRMWARE
-
-    def test_per_flash_type_socs_are_not_universal(self):
-        assert not AVAILABLE_FIRMWARE & PER_FLASH_TYPE_UBOOT
+            assert chip in PER_FLASH_TYPE_UBOOT
 
 
 class TestCacheDir:
@@ -107,9 +103,6 @@ class TestPadToSize:
 class TestCV6xxBootImages:
     """CV6xx SoCs publish boot-{chip}[-{variant}]-nor.bin composite images.
 
-    #112 registered hi3516cv608/hi3516cv610 in AVAILABLE_FIRMWARE, which made
-    firmware_url() build a u-boot-{chip}-universal.bin URL that has never
-    existed for any CV6xx chip, so every auto-download 404'd.
     """
 
     def test_cv608_resolves_to_composite_boot_image(self):
@@ -117,7 +110,7 @@ class TestCV6xxBootImages:
 
     def test_cv6xx_never_uses_universal_naming(self):
         for chip in BOOT_IMAGE_VARIANTS:
-            assert chip not in AVAILABLE_FIRMWARE
+            assert chip not in PER_FLASH_TYPE_UBOOT
             for name in (chip, f"{chip}:00g", f"{chip}:dmeb"):
                 resolved = asset_name(name)
                 if resolved is not None:
@@ -151,8 +144,6 @@ class TestCV6xxBootImages:
             assert firmware_url(chip) is None
 
     def test_ambiguous_variant_error_lists_the_options(self, tmp_path, monkeypatch):
-        # Isolate the cache: a developer who hand-seeded a cv610 blob per #112
-        # would otherwise get that path back instead of the error.
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
         monkeypatch.setattr("sys.platform", "linux")
         with pytest.raises(ValueError, match="explicit board variant") as exc:
@@ -161,24 +152,11 @@ class TestCV6xxBootImages:
             assert f"hi3516cv610:{variant}" in str(exc.value)
 
 
-class TestLegacyCacheSeeding:
-    """#112 told CV6xx users to hand-seed the cache under the universal name.
-    Those files must keep working now that the real asset name differs."""
-
-    def test_hand_seeded_legacy_blob_is_found(self, tmp_path, monkeypatch):
+class TestNoLegacyCacheSeed:
+    def test_a_universal_seed_is_not_used(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
         monkeypatch.setattr("sys.platform", "linux")
-        seeded = get_cache_dir() / "u-boot-hi3516cv610-universal.bin"
-        seeded.write_bytes(b"\x00" * 4096)
-
-        assert get_cached_path("hi3516cv610") == seeded
-        # ...and it satisfies the install gate even though no URL resolves.
-        assert firmware_url("hi3516cv610") is None
-        assert has_firmware("hi3516cv610")
-
-    def test_no_seed_means_unavailable(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        monkeypatch.setattr("sys.platform", "linux")
+        (get_cache_dir() / "u-boot-hi3516cv610-universal.bin").write_bytes(b"\x00" * 4096)
         assert get_cached_path("hi3516cv610") is None
         assert not has_firmware("hi3516cv610")
 
@@ -190,11 +168,10 @@ class TestLegacyCacheSeeding:
 
 
 class TestClassicChipsUnchanged:
-    def test_universal_naming_preserved(self):
-        assert asset_name("hi3536dv100") == "u-boot-hi3536dv100-universal.bin"
-
-    def test_flash_type_does_not_rename_universal_images(self):
-        assert asset_name("hi3536dv100", "nand") == "u-boot-hi3536dv100-universal.bin"
+    @pytest.mark.parametrize("soc", ["hi3518av100", "hi3536cv100", "hi3536dv100"])
+    def test_former_universal_socs_take_the_nor_build(self, soc):
+        assert asset_name(soc) == f"u-boot-{soc}-nor.bin"
+        assert asset_name(soc, "nand") is None
 
     def test_variant_still_ignored_for_classic_socs(self):
         assert asset_name("hi3516ev300:emmc") == asset_name("hi3516ev300")
@@ -203,7 +180,6 @@ class TestClassicChipsUnchanged:
         assert asset_name("hi3518ev201") == "u-boot-hi3518ev200-nor.bin"
 
     def test_chips_present_in_release_are_offered(self):
-        # Shipped u-boot-*-universal.bin assets that the set used to omit.
         for chip in ["hi3536cv100", "hi3536dv100"]:
             assert has_firmware(chip)
 
@@ -288,20 +264,25 @@ class TestPerFlashTypeUBoot:
         "hi3516av300", "hi3516cv500", "hi3516dv300",
     )
     NOR_ONLY = ("hi3516ev100", "hi3516cv100", "hi3516cv200", "hi3518cv100",
-                "hi3518ev100", "hi3519v101", "hi3520dv200", "gm8126")
-    LEGACY_NAND = ("hi3516av100", "hi3516av200", "hi3516dv100", "hi3518ev200")
+                "hi3518ev100", "hi3519v101", "hi3520dv200", "gm8126",
+                "hi3518av100", "hi3536cv100", "hi3536dv100")
+    FORMER_LEGACY_NAND = ("hi3516av100", "hi3516av200", "hi3516dv100", "hi3518ev200")
+    T40 = ("t40a", "t40n", "t40xp")
 
     def test_set_matches_the_published_socs(self):
-        assert set(self.SOCS + self.NOR_ONLY + self.LEGACY_NAND) == PER_FLASH_TYPE_UBOOT
+        assert set(
+            self.SOCS + self.NOR_ONLY + self.FORMER_LEGACY_NAND + self.T40
+        ) == PER_FLASH_TYPE_UBOOT
 
-    @pytest.mark.parametrize("soc", LEGACY_NAND)
-    def test_legacy_nand_keeps_its_universal_uboot(self, soc):
-        # NAND firmware published, no -nand.bin: NAND stays on the older
-        # layout behind the -universal U-Boot, NOR moves to -nor.bin.
+    @pytest.mark.parametrize("soc", FORMER_LEGACY_NAND + T40)
+    def test_nand_takes_the_nand_build_and_its_ubi_layout(self, soc):
         assert asset_name(soc) == f"u-boot-{soc}-nor.bin"
-        assert asset_name(soc, "nand") == f"u-boot-{soc}-universal.bin"
+        assert asset_name(soc, "nand") == f"u-boot-{soc}-nand.bin"
         assert uses_per_flash_type_uboot(soc)
-        assert not uses_ubi_nand(soc)
+        assert uses_ubi_nand(soc)
+
+    @pytest.mark.parametrize("soc", FORMER_LEGACY_NAND)
+    def test_former_legacy_nand_socs_keep_the_nor_split(self, soc):
         assert supports_nor_split(soc)
 
     @pytest.mark.parametrize("soc", NOR_ONLY)
@@ -367,26 +348,8 @@ class TestPerFlashTypeUBoot:
             "u-boot-hi3516ev300-nor.bin",
         ]
 
-    def test_cached_universal_is_an_offline_nor_fallback_only(self, tmp_path, monkeypatch):
-        from defib import firmware
-
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        monkeypatch.setattr("sys.platform", "linux")
-        legacy = get_cache_dir() / "u-boot-hi3516ev300-universal.bin"
-        legacy.write_bytes(b"U" * 4096)
-
-        def offline(url, dest, on_progress=None):
-            raise ConnectionError("offline")
-
-        monkeypatch.setattr(firmware, "_download", offline)
-        assert download_firmware("hi3516ev300") == legacy
-        with pytest.raises(ConnectionError):
-            download_firmware("hi3516ev300", flash_type="nand")
-
-    @pytest.mark.parametrize("soc", ["hi3516cv300", "hi3516ev100"])
-    def test_no_universal_fallback_for_split_2010_06_socs(self, soc, tmp_path, monkeypatch):
-        # Their universal image is U-Boot 2010.06, which cannot boot the
-        # split layout install writes: offline, fail rather than flash it.
+    @pytest.mark.parametrize("soc", ["hi3516ev300", "hi3516cv300", "hi3536dv100"])
+    def test_offline_a_cached_universal_is_never_used(self, soc, tmp_path, monkeypatch):
         from defib import firmware
 
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
@@ -410,55 +373,6 @@ class TestPerFlashTypeUBoot:
         donor.write_bytes(b"D" * 4096)
         assert get_cached_path("gk7205v510") == donor
         assert get_cached_path("gk7205v510", "nand") is None
-
-
-class TestStaleCacheRefresh:
-    """A cached u-boot-hi3536dv100-universal.bin from before
-    OpenIPC/u-boot-hi3536dv100#1 resets a Hi3536E during DDR training, so
-    the cache must not keep serving it once the fixed build is published."""
-
-    FIXED = b"\x00" * 0x100 + (0x34421A12).to_bytes(4, "little") \
-        + (0x4144B48D).to_bytes(4, "little") + b"\x00" * 0x4000
-    OLD = b"\x00" * 0x4108
-
-    def _seed(self, tmp_path, monkeypatch, data):
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        monkeypatch.setattr("sys.platform", "linux")
-        path = get_cache_dir() / "u-boot-hi3536dv100-universal.bin"
-        path.write_bytes(data)
-        return path
-
-    def test_a_fixed_build_is_used_from_cache(self, tmp_path, monkeypatch):
-        path = self._seed(tmp_path, monkeypatch, self.FIXED)
-        assert get_cached_path("hi3536dv100") == path
-
-    def test_an_old_build_is_downloaded_again(self, tmp_path, monkeypatch):
-        from defib import firmware
-
-        path = self._seed(tmp_path, monkeypatch, self.OLD)
-        assert get_cached_path("hi3536dv100") is None
-
-        def fake_download(url, dest, on_progress=None):
-            dest.write_bytes(self.FIXED)
-            return dest
-
-        monkeypatch.setattr(firmware, "_download", fake_download)
-        assert download_firmware("hi3536dv100") == path
-        assert path.read_bytes() == self.FIXED
-
-    def test_offline_the_old_build_is_still_used(self, tmp_path, monkeypatch):
-        from defib import firmware
-
-        path = self._seed(tmp_path, monkeypatch, self.OLD)
-
-        def offline(url, dest, on_progress=None):
-            if dest.exists():
-                dest.unlink()  # what _download() does on failure
-            raise ConnectionError("offline")
-
-        monkeypatch.setattr(firmware, "_download", offline)
-        assert download_firmware("hi3536dv100") == path
-        assert path.read_bytes() == self.OLD
 
 
 class TestCacheRevalidation:
@@ -586,18 +500,6 @@ class TestCacheRevalidation:
         assert meta == {"etag": '"abc"', "last_modified": "Mon, 26 Oct 2026 17:31:42 GMT",
                         "size": 4096}
 
-    def test_a_hand_seeded_blob_is_not_checked(self, tmp_path, monkeypatch):
-        # No published image (bare hi3516cv610 needs a variant): the seeded
-        # blob is all there is, and nothing upstream to compare it with.
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        monkeypatch.setattr("sys.platform", "linux")
-        seeded = get_cache_dir() / "u-boot-hi3516cv610-universal.bin"
-        seeded.write_bytes(b"\x00" * 4096)
-        seen = self._remote(monkeypatch, etag='"x"', size=1)
-        calls = self._fetch(monkeypatch)
-        assert download_firmware("hi3516cv610") == seeded
-        assert not seen and not calls
-
     def test_a_stale_v500_donor_survives_a_failed_refresh(self, tmp_path, monkeypatch):
         from defib.firmware import download_v500_donor
 
@@ -686,23 +588,14 @@ class TestBootImageNand:
             assert not is_boot_image_soc(chip), chip
 
 
-    def test_nand_lookup_ignores_legacy_universal_seed(self, tmp_path, monkeypatch):
-        """A u-boot-hi3519dv500-universal.bin seeded per #112 is a NOR boot
-        image: it still serves NOR, never a --nand request."""
+    def test_nand_lookup_ignores_a_universal_seed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
         monkeypatch.setattr("sys.platform", "linux")
-        # No network: the published NAND asset counts as unchanged.
         monkeypatch.setattr("defib.firmware._remote_validators", lambda url: None)
-        seeded = get_cache_dir() / "u-boot-hi3519dv500-universal.bin"
-        seeded.write_bytes(b"nor boot image")
+        (get_cache_dir() / "u-boot-hi3519dv500-universal.bin").write_bytes(b"nor boot image")
 
-        assert get_cached_path("hi3519dv500:dmebpro", "nor") == seeded
+        assert get_cached_path("hi3519dv500:dmebpro", "nor") is None
         assert get_cached_path("hi3519dv500:dmebpro", "nand") is None
-        # Whatever the selector's case: the guard reads the SoC as
-        # asset_name() and uses_ubi_nand() do. On a case-insensitive file
-        # system (Windows, macOS) the seed answers to this spelling too.
-        (get_cache_dir() / "u-boot-HI3519DV500-universal.bin").write_bytes(b"nor boot image")
-        assert get_cached_path("HI3519DV500:dmebpro", "nand") is None
 
         nand = get_cache_dir() / "boot-hi3519dv500-dmebpro-nand.bin"
         nand.write_bytes(b"nand boot image")
