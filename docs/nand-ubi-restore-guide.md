@@ -320,7 +320,7 @@ Full restore of hi3516av200 camera (128MB SPI NAND, 7 partitions, 5 UBI volumes)
 
 ```
 $ sudo defib restore -c hi3516av200 -i ./restore/ \
-    --uboot u-boot-hi3516av200-universal.bin \
+    --uboot u-boot-hi3516av200-nand.bin \
     --mtdparts "hinand:1M(boot),4M(kernel),8M(rootfs),16M(data),16M(upgradefs),64M(appfs),19M(exdata)" \
     -p /dev/uart-hi3516av200 --power-cycle
 

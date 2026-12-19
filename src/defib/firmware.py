@@ -3,11 +3,9 @@
 Downloads pre-built U-Boot binaries from the OpenIPC firmware repository.
 Two asset families are published, and which one applies depends on the SoC:
 
-- Classic SoCs: ``u-boot-{chip}-universal.bin`` — a bare U-Boot image.
-- Selected classic board variants may publish a dedicated U-Boot release asset.
-- u-boot-xmedia SoCs (hi3516ev200/ev300, hi3518ev300, hi3516dv200,
-  gk7205v500/v510/v530): ``u-boot-{chip}-{nor|nand}.bin`` — one bare U-Boot per
+- Bare U-Boot SoCs: ``u-boot-{chip}-{nor|nand}.bin`` — one bare U-Boot per
   flash type, because each build carries that flash type's partition layout.
+- Selected classic board variants may publish a dedicated U-Boot release asset.
 - SoCs booted from a signed boot image (hi3516cv608/cv610, hi3519dv500):
   ``boot-{chip}[-{variant}]-nor.bin`` — a composite image (GSL + DDR tables +
   U-Boot) that the bootrom expects as a single blob. hi3519dv500 also
@@ -42,24 +40,13 @@ OPENIPC_BASE_URL = (
 NOVATEK_RECOVERY_ASSET = "novatek-recovery.tar.gz"
 NOVATEK_RELEASE_URL = "https://github.com/OpenIPC/u-boot/releases/download/novatek"
 
-# Chips that have pre-built u-boot-{chip}-universal.bin binaries on OpenIPC.
-# Boot-image SoCs are deliberately absent — see BOOT_IMAGE_VARIANTS below.
-AVAILABLE_FIRMWARE: set[str] = {
-    "hi3518av100", "hi3536cv100", "hi3536dv100",
-    "t40a", "t40n", "t40xp",
-}
-
 # SoCs whose OpenIPC U-Boot is published once per flash type as
 # u-boot-{chip}-nor.bin / u-boot-{chip}-nand.bin: the u-boot-xmedia SoCs, and
 # the gk7205v200 family and hi3516cv300/hi3516ev100 built from OpenIPC/u-boot
 # (openipc-hisilicon). The
 # NAND build owns the UBI-only layout (768k boot, 256k env, rest ubi) in its
 # default environment, so a NOR image must never be installed on NAND or vice
-# versa. The old u-boot-{chip}-universal.bin of these SoCs came from retired
-# per-SoC repositories (u-boot-hi3516ev200, u-boot-gk7205v200); it is never
-# downloaded for them again. hi3516cv300/hi3516ev100 and the classic
-# HiSilicon parts below them still have a u-boot-*-universal.bin (U-Boot
-# 2010.06 or the vendor's), which knows no split layout.
+# versa.
 #
 # The classic HiSilicon parts (CV100 to CV500 generations) moved here when
 # OpenIPC/firmware made the split NOR layout their standard: their
@@ -83,27 +70,17 @@ PER_FLASH_TYPE_UBOOT: frozenset[str] = frozenset({
     "gk7201v200",
     "hi3516cv300", "hi3516ev100",
     "gm8126",
+    "hi3518av100", "hi3536cv100", "hi3536dv100",
+    "t40a", "t40n", "t40xp",
 }) | CLASSIC_SPLIT_SOCS
-
-# Of those, the SoCs whose NAND keeps the older layout (boot, env, kernel,
-# ubi) behind their -universal U-Boot: they publish NAND firmware but no
-# -nand.bin, so the NOR build's move does not take NAND with it.
-LEGACY_NAND_UBOOT: frozenset[str] = frozenset({
-    "hi3516av100", "hi3516av200", "hi3516dv100", "hi3518ev200",
-})
 
 # Of those, the SoCs with no NAND build published: asking for one finds none.
 NOR_ONLY_UBOOT: frozenset[str] = frozenset({
     "hi3516ev100", "gm8126",
     "hi3516cv100", "hi3516cv200", "hi3518cv100", "hi3518ev100", "hi3519v101",
     "hi3520dv200",
+    "hi3518av100", "hi3536cv100", "hi3536dv100",
 })
-
-# Of those, the SoCs whose old u-boot-*-universal.bin must never stand in for
-# the -nor build, even offline: it is U-Boot 2010.06, which knows no split
-# layout, and install writes the split firmware and loads that U-Boot's
-# default environment.
-NO_UNIVERSAL_FALLBACK: frozenset[str] = frozenset({"hi3516cv300", "hi3516ev100"}) | CLASSIC_SPLIT_SOCS
 
 # The firmware package a chip installs, where it is not the chip's own: one
 # hi3516cv6xx build serves the whole CV6xx family, and hi3516dv500 is the
@@ -148,10 +125,7 @@ FLASH_TYPES: tuple[str, ...] = ("nor", "nand")
 DEFAULT_FLASH_TYPE = "nor"
 
 # SoCs booted from a signed composite boot image (GSL + DDR tables + U-Boot)
-# publish boot-{chip}[-{variant}]-nor.bin, not a bare U-Boot, and no
-# u-boot-{chip}-universal.bin exists for any of them — the URL assumed by
-# #112 always 404'd, so auto-download could never work and users had to
-# hand-seed the cache.
+# publish boot-{chip}[-{variant}]-nor.bin, not a bare U-Boot.
 #
 # Variants are board-specific: the hi3516cv610 images carry different DDR
 # tables -- 00g/00s share one (512 MB BGA), 10b another, 20g/20s a third
@@ -173,7 +147,7 @@ BOOT_IMAGE_VARIANTS: dict[str, tuple[str, ...]] = {
 # one image serves either flash for a RAM boot, so --nand still names it.
 BOOT_IMAGE_NAND: frozenset[str] = frozenset({"hi3519dv500"})
 
-# Classic SoCs normally use one universal U-Boot per chip. Some hardware
+# Classic SoCs normally use one U-Boot per chip and flash type. Some hardware
 # needs a different published U-Boot because its DDR cold-init data or memory
 # geometry is incompatible with the generic image. Device selectors map to the
 # matching hardware artifact while the generic per-chip image remains unchanged.
@@ -219,7 +193,7 @@ def _split_variant(chip: str) -> tuple[str, str | None]:
 
 
 def _strip_variant(chip: str) -> str:
-    """Drop the optional ``:variant`` suffix for legacy universal cache names."""
+    """Drop the optional ``:variant`` suffix."""
     return _split_variant(chip)[0]
 
 
@@ -240,7 +214,7 @@ def _pinned_classic_variant(chip: str) -> bool:
     """True for a board variant that boots its own CLASSIC_UBOOT_VARIANTS image.
 
     Such a board (the HiWatch DS-I203's DDR3 hi3518ev100) keeps that
-    -universal U-Boot and the fixed slots it boots, whatever its SoC moved to.
+    U-Boot and the fixed slots it boots, whatever its SoC moved to.
     """
     base, variant = _split_variant(chip)
     name = CHIP_TO_FIRMWARE.get(base.lower(), base.lower())
@@ -258,8 +232,7 @@ def uses_per_flash_type_uboot(chip: str) -> bool:
 def uses_ubi_nand(chip: str) -> bool:
     """True for SoCs whose NAND install is the UBI-only layout of a -nand.bin.
 
-    The per-flash-type SoCs, less those whose NAND keeps the older layout
-    behind their -universal U-Boot (LEGACY_NAND_UBOOT), and the SoCs with a
+    The per-flash-type SoCs, and the SoCs with a
     NAND boot image (BOOT_IMAGE_NAND): hi3519dv500's NAND U-Boot keeps its
     environment at 0xc0000 and boots /boot/fitImage from the UBI image at
     0x100000, the same layout.
@@ -270,7 +243,7 @@ def uses_ubi_nand(chip: str) -> bool:
     name = CHIP_TO_FIRMWARE.get(base, base)
     if name in BOOT_IMAGE_NAND:
         return True
-    return name in PER_FLASH_TYPE_UBOOT and name not in LEGACY_NAND_UBOOT
+    return name in PER_FLASH_TYPE_UBOOT
 
 
 def package_board(chip: str) -> str:
@@ -305,8 +278,7 @@ def asset_name(chip: str, flash_type: str | None = None) -> str | None:
     chip named without the variant needed to pick between several board images.
 
     ``flash_type`` (``"nor"``/``"nand"``) picks the build for SoCs listed in
-    PER_FLASH_TYPE_UBOOT and defaults to NOR there. Every other chip publishes
-    one image whatever its flash, so the argument does not change its name.
+    PER_FLASH_TYPE_UBOOT and defaults to NOR there.
     """
     kind = normalize_flash_type(flash_type)
     base, variant = _split_variant(chip)
@@ -323,8 +295,6 @@ def asset_name(chip: str, flash_type: str | None = None) -> str | None:
     if name in PER_FLASH_TYPE_UBOOT:
         if kind == "nand" and name in NOR_ONLY_UBOOT:
             return None
-        if kind == "nand" and name in LEGACY_NAND_UBOOT:
-            return f"u-boot-{name}-universal.bin"
         # Board variants (e.g. ``:emmc``) do not change the per-flash build.
         return f"u-boot-{name}-{kind}.bin"
 
@@ -338,8 +308,6 @@ def asset_name(chip: str, flash_type: str | None = None) -> str | None:
             return f"boot-{name}-{variant}-{flash}.bin"
         return None
 
-    if name in AVAILABLE_FIRMWARE:
-        return f"u-boot-{name}-universal.bin"
     return None
 
 
@@ -352,23 +320,8 @@ def firmware_url(chip: str, flash_type: str | None = None) -> str | None:
 
 
 def has_firmware(chip: str, flash_type: str | None = None) -> bool:
-    """Check if firmware can be obtained for this chip.
-
-    True when OpenIPC publishes an image *or* one is already cached — the
-    latter keeps hand-seeded blobs working for chips with no published build.
-    """
-    return (
-        firmware_url(chip, flash_type) is not None
-        or get_cached_path(chip, flash_type) is not None
-    )
-
-
-def _legacy_cache_name(chip: str) -> str:
-    """Historic cache filename, which assumed every chip used the universal
-    naming. Boot-image users were told to seed the cache under this name by #112,
-    so keep reading it rather than silently re-downloading over it."""
-    base = _strip_variant(chip)
-    return f"u-boot-{CHIP_TO_FIRMWARE.get(base, base)}-universal.bin"
+    """Check if OpenIPC publishes firmware for this chip."""
+    return firmware_url(chip, flash_type) is not None
 
 
 def _cached_file(name: str) -> Path | None:
@@ -376,28 +329,6 @@ def _cached_file(name: str) -> Path | None:
     if path.exists() and path.stat().st_size > 0:
         return path
     return None
-
-
-def _has_hi3536e_ddr_config(data: bytes) -> bool:
-    """Built after OpenIPC/u-boot-hi3536dv100#1, whose SPL programs the
-    Hi3536E's DDR. Its DMC timing values sit in the SPL's literal pool
-    whichever registers the compiler picks; older builds lack them, and on
-    a Hi3536E their DDR training resets the chip."""
-    spl = data[:0x5000]
-    return all(v.to_bytes(4, "little") in spl for v in (0x34421A12, 0x4144B48D))
-
-
-# Cache entries that a later published build fixed in a way recovery depends
-# on. One that fails its check is downloaded again; offline it is still used
-# (it works on the boards the fix is not about), with a warning.
-_CACHE_CHECKS: dict[str, Callable[[bytes], bool]] = {
-    "u-boot-hi3536dv100-universal.bin": _has_hi3536e_ddr_config,
-}
-
-
-def _is_stale(path: Path) -> bool:
-    check = _CACHE_CHECKS.get(path.name)
-    return check is not None and not check(path.read_bytes())
 
 
 # A published image is cached once and was then reused for good, so a camera
@@ -491,44 +422,19 @@ def get_cached_path(
     burn and recovery path asks here first and downloads only on None.
     ``check_release=False`` skips that network round trip for callers that
     only display what is cached.
-
-    A registered classic board variant must never fall back to the chip-wide
-    universal cache entry: doing so could select incompatible DDR init data.
-
-    Per-flash-type SoCs report only their exact ``-nor``/``-nand`` entry, so a
-    universal image cached from the retired build cannot shadow the published
-    one. download_firmware() still reads that universal entry for NOR, as a
-    last resort when the download itself fails.
     """
-    base, variant = _split_variant(chip)
-    base = base.lower()  # as asset_name() and uses_ubi_nand() read it
-    name = CHIP_TO_FIRMWARE.get(base, base)
-    candidates: list[str | None] = [asset_name(chip, flash_type)]
-    # The legacy universal entry is a NOR-era seed; a NAND request for a SoC
-    # that publishes a NAND boot image must not fall back to it.
-    nand_boot_image = (
-        normalize_flash_type(flash_type) == "nand" and name in BOOT_IMAGE_NAND
-    )
-    if not uses_per_flash_type_uboot(chip) and not nand_boot_image and not (
-        variant is not None and name in CLASSIC_UBOOT_VARIANTS
-    ):
-        candidates.append(_legacy_cache_name(chip))
     published = asset_name(chip, flash_type)
-    for candidate in candidates:
-        if not candidate:
-            continue
-        path = _cached_file(candidate)
-        if path is None or _is_stale(path):
-            continue
-        # Only the published asset itself has a release to match: a legacy
-        # or hand-seeded blob has nothing upstream.
-        if check_release and candidate == published:
-            url = firmware_url(chip, flash_type)
-            if url is not None and not _is_current(path, _remote_validators(url)):
-                logger.info("Published %s changed since it was cached", candidate)
-                return None
-        return path
-    return None
+    if not published:
+        return None
+    path = _cached_file(published)
+    if path is None:
+        return None
+    if check_release:
+        url = firmware_url(chip, flash_type)
+        if url is not None and not _is_current(path, _remote_validators(url)):
+            logger.info("Published %s changed since it was cached", published)
+            return None
+    return path
 
 
 def pad_to_size(data: bytes, target_size: int, fill: int = 0xFF) -> bytes:
@@ -594,12 +500,6 @@ def download_firmware(
     """
     url = firmware_url(chip, flash_type)
     if url is None:
-        # Check the cache before giving up: a chip with no published build may
-        # still have a hand-seeded blob.
-        cached = get_cached_path(chip, flash_type)
-        if cached is not None:
-            logger.info("Using cached firmware: %s", cached)
-            return cached
         raise ValueError(_unavailable_message(chip))
 
     name = asset_name(chip, flash_type)
@@ -625,25 +525,10 @@ def download_firmware(
             _restore(dest, stale_data, stale_times)
             logger.warning(
                 "Download of %s failed; using the cached copy, which predates "
-                "a fix this chip may need",
+                "the published one",
                 name,
             )
             return dest
-        # A universal image cached before the per-flash-type split still boots
-        # a NOR board, so keep it usable offline. It is never downloaded, and
-        # never used for NAND, whose split layout it carries is retired.
-        if (
-            uses_per_flash_type_uboot(chip)
-            and normalize_flash_type(flash_type) == "nor"
-            and package_board(chip) not in NO_UNIVERSAL_FALLBACK
-        ):
-            legacy = _cached_file(_legacy_cache_name(chip))
-            if legacy is not None:
-                logger.warning(
-                    "Download of %s failed; using cached legacy %s",
-                    name, legacy.name,
-                )
-                return legacy
         raise
 
 

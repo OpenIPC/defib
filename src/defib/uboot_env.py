@@ -17,7 +17,7 @@ import re
 import secrets
 
 # CONFIG_ETHADDR baked into OpenIPC u-boot's default env. Found in the
-# LZMA-compressed payload of u-boot-*-universal.bin (e.g. hi3516av200,
+# LZMA-compressed payload of the older OpenIPC U-Boot builds (e.g. hi3516av200,
 # hi3516cv300). Cameras whose env partition was empty when u-boot first
 # saw them all converge on this MAC after the first saveenv.
 OPENIPC_DEFAULT_ETHADDR = "00:00:23:34:45:66"
