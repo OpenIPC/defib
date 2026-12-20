@@ -127,8 +127,8 @@ def _seed_cache(monkeypatch, tmp_path: Path) -> None:
         (cache / f"u-boot-{soc}-nor.bin").write_bytes(b"N" * 0x36000)
         (cache / f"u-boot-{soc}-universal.bin").write_bytes(b"X" * 0x30000)
     # Signed boot images; hi3519dv500's is 383 KiB, past a 256 KiB boot partition.
-    (cache / "boot-hi3516cv610-20s-nor.bin").write_bytes(b"C" * 0x3A000)
-    (cache / "boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"D" * 0x5FC00)
+    (cache / "u-boot-hi3516cv610-20s-nor.bin").write_bytes(b"C" * 0x3A000)
+    (cache / "u-boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"D" * 0x5FC00)
 
 
 async def _install(monkeypatch, tmp_path, firmware: Path, *, chip: str = "gk7205v200",
@@ -217,7 +217,7 @@ async def test_split_install_behind_a_larger_boot_area(monkeypatch, tmp_path):
     device, seen = await _install(monkeypatch, tmp_path, firmware,
                                   chip="hi3519dv500:dmeb", chip_size=chip_16m)
 
-    assert Path(str(seen["burned"])).name == "boot-hi3519dv500-dmeb-nor.bin"
+    assert Path(str(seen["burned"])).name == "u-boot-hi3519dv500-dmeb-nor.bin"
     # The whole signed boot image, padded to its 512 KiB partition.
     assert bytes(device.flash[:0x80000]) == b"D" * 0x5FC00 + b"\xff" * (0x80000 - 0x5FC00)
     image = _split_image()
@@ -235,7 +235,7 @@ async def test_split_install_of_a_family_package(monkeypatch, tmp_path):
                               board="hi3516cv6xx")
     device, seen = await _install(monkeypatch, tmp_path, firmware, chip="hi3516cv610:20s")
 
-    assert Path(str(seen["burned"])).name == "boot-hi3516cv610-20s-nor.bin"
+    assert Path(str(seen["burned"])).name == "u-boot-hi3516cv610-20s-nor.bin"
     image = _split_image()
     assert bytes(device.flash[0x50000:0x50000 + len(image)]) == image
     assert "sf erase 0x50000 0x7b0000" in device.commands

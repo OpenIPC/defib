@@ -321,7 +321,7 @@ function parseReleaseAssets(release) {
   const out = new Map();
   for (const asset of (release && release.assets) || []) {
     const m = FW_ASSET_RE.exec(asset.name || '');
-    if (!m) continue;
+    if (!m || CV6XX_SOCS.has(m[1].split('-', 1)[0])) continue;
     out.set(m[1], {
       name: asset.name,
       url: `${FW_DIRECT_BASE}/${asset.name}`,

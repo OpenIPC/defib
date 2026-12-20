@@ -212,7 +212,7 @@ fit the good blocks after `0x100000` (for `rootfs.ubifs`, with UBI's own
 reserved blocks counted).
 
 hi3519dv500 uses the same NAND layout. Its boot area holds the signed NAND boot
-image, `boot-hi3519dv500-<variant>-nand.bin` (383 KiB), the one
+image, `u-boot-hi3519dv500-<variant>-nand.bin` (383 KiB), the one
 `burn --nand` loads, so give the board variant:
 
 ```bash
@@ -241,7 +241,7 @@ ships a split NOR package, `openipc.<board>-nor-<variant>-split.tgz`, and
 On NOR, hi3516cv608/cv610/cv613 and hi3519dv500/hi3516dv500 ship only the split
 package, one build per family (`openipc.hi3516cv6xx-nor-lite-split.tgz`,
 `openipc.hi3519dv500-nor-ultimate-split.tgz`). Their boot partition holds
-the signed boot image, `boot-<chip>[-<variant>]-nor.bin`. hi3519dv500's
+the signed boot image, `u-boot-<chip>[-<variant>]-nor.bin`. hi3519dv500's
 image is 383 KiB, so its board puts the env at `0x80000` (256K) and the
 firmware at `0xC0000`. Each board's boot area is data in `defib.firmware`
 (`NOR_BOOT_AREAS`), and `install` writes `firmware.bin` where it ends.
