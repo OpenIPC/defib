@@ -101,12 +101,12 @@ class TestPadToSize:
 
 
 class TestCV6xxBootImages:
-    """CV6xx SoCs publish boot-{chip}[-{variant}]-nor.bin composite images.
+    """CV6xx SoCs publish u-boot-{chip}[-{variant}]-nor.bin composite images.
 
     """
 
     def test_cv608_resolves_to_composite_boot_image(self):
-        assert asset_name("hi3516cv608") == "boot-hi3516cv608-nor.bin"
+        assert asset_name("hi3516cv608") == "u-boot-hi3516cv608-nor.bin"
 
     def test_cv6xx_never_uses_universal_naming(self):
         for chip in BOOT_IMAGE_VARIANTS:
@@ -115,15 +115,13 @@ class TestCV6xxBootImages:
                 resolved = asset_name(name)
                 if resolved is not None:
                     assert "universal" not in resolved
-                    assert resolved.startswith("boot-")
+                    assert resolved.startswith("u-boot-")
 
     def test_variant_selects_the_matching_image(self):
-        assert asset_name("hi3516cv610:00g") == "boot-hi3516cv610-00g-nor.bin"
-        assert asset_name("hi3516cv610:20s") == "boot-hi3516cv610-20s-nor.bin"
-        assert (
-            asset_name("hi3516cv610:00s-qfn128") == "boot-hi3516cv610-00s-qfn128-nor.bin"
-        )
-        assert asset_name("hi3519dv500:dmebpro") == "boot-hi3519dv500-dmebpro-nor.bin"
+        assert asset_name("hi3516cv610:00g") == "u-boot-hi3516cv610-00g-nor.bin"
+        assert asset_name("hi3516cv610:20s") == "u-boot-hi3516cv610-20s-nor.bin"
+        assert asset_name("hi3516cv610:00s-128m") == "u-boot-hi3516cv610-00s-128m-nor.bin"
+        assert asset_name("hi3519dv500:dmebpro") == "u-boot-hi3519dv500-dmebpro-nor.bin"
 
     def test_ambiguous_chip_is_not_resolved(self):
         # Five hi3516cv610 images carry different DDR settings; guessing one
@@ -137,7 +135,7 @@ class TestCV6xxBootImages:
 
     def test_single_image_chip_ignores_variant_suffix(self):
         # Only one cv608 image exists, so a suffix carries no meaning.
-        assert asset_name("hi3516cv608:anything") == "boot-hi3516cv608-nor.bin"
+        assert asset_name("hi3516cv608:anything") == "u-boot-hi3516cv608-nor.bin"
 
     def test_chip_without_published_image_stays_unavailable(self):
         for chip in ["hi3516cv613", "hi3516dv500"]:
@@ -163,7 +161,7 @@ class TestNoLegacyCacheSeed:
     def test_empty_cache_file_is_ignored(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
         monkeypatch.setattr("sys.platform", "linux")
-        (get_cache_dir() / "boot-hi3516cv608-nor.bin").write_bytes(b"")
+        (get_cache_dir() / "u-boot-hi3516cv608-nor.bin").write_bytes(b"")
         assert get_cached_path("hi3516cv608") is None
 
 
@@ -379,7 +377,7 @@ class TestCacheRevalidation:
     """A cached published image is checked against the release (defib#148:
     a user's cached hi3516cv610 20s image predated the fix they needed)."""
 
-    NAME = "boot-hi3516cv610-20s-nor.bin"
+    NAME = "u-boot-hi3516cv610-20s-nor.bin"
     OLD = b"O" * 4096
     NEW = b"N" * 4096
 
@@ -562,23 +560,23 @@ class TestCacheRevalidation:
 
 
 class TestBootImageNand:
-    """hi3519dv500 publishes boot-<chip>-<variant>-nand.bin (OpenIPC/u-boot#184)."""
+    """hi3519dv500 publishes u-boot-<chip>-<variant>-nand.bin (OpenIPC/u-boot#184)."""
 
     def test_dv500_nand_build(self):
-        assert asset_name("hi3519dv500:dmebpro", "nand") == "boot-hi3519dv500-dmebpro-nand.bin"
-        assert asset_name("hi3519dv500:dmeb", "nand") == "boot-hi3519dv500-dmeb-nand.bin"
+        assert asset_name("hi3519dv500:dmebpro", "nand") == "u-boot-hi3519dv500-dmebpro-nand.bin"
+        assert asset_name("hi3519dv500:dmeb", "nand") == "u-boot-hi3519dv500-dmeb-nand.bin"
 
     def test_dv500_nor_stays_default(self):
-        assert asset_name("hi3519dv500:dmebpro") == "boot-hi3519dv500-dmebpro-nor.bin"
-        assert asset_name("hi3519dv500:dmebpro", "nor") == "boot-hi3519dv500-dmebpro-nor.bin"
+        assert asset_name("hi3519dv500:dmebpro") == "u-boot-hi3519dv500-dmebpro-nor.bin"
+        assert asset_name("hi3519dv500:dmebpro", "nor") == "u-boot-hi3519dv500-dmebpro-nor.bin"
 
     def test_dv500_still_needs_a_variant(self):
         assert asset_name("hi3519dv500", "nand") is None
 
     def test_cv6xx_has_no_nand_build(self):
         # One image per board serves a RAM boot on either flash.
-        assert asset_name("hi3516cv610:00g", "nand") == "boot-hi3516cv610-00g-nor.bin"
-        assert asset_name("hi3516cv608", "nand") == "boot-hi3516cv608-nor.bin"
+        assert asset_name("hi3516cv610:00g", "nand") == "u-boot-hi3516cv610-00g-nor.bin"
+        assert asset_name("hi3516cv608", "nand") == "u-boot-hi3516cv608-nor.bin"
 
     def test_is_boot_image_soc(self):
         from defib.firmware import is_boot_image_soc
@@ -597,6 +595,6 @@ class TestBootImageNand:
         assert get_cached_path("hi3519dv500:dmebpro", "nor") is None
         assert get_cached_path("hi3519dv500:dmebpro", "nand") is None
 
-        nand = get_cache_dir() / "boot-hi3519dv500-dmebpro-nand.bin"
+        nand = get_cache_dir() / "u-boot-hi3519dv500-dmebpro-nand.bin"
         nand.write_bytes(b"nand boot image")
         assert get_cached_path("hi3519dv500:dmebpro", "nand") == nand

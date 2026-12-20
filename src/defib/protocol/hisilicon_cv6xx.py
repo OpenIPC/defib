@@ -706,8 +706,8 @@ class HiSiliconCV6xx(BootProtocol):
                     f"not one of those. The board needs a boot image whose "
                     f"table is for its own SKU and its own memory: the SKU "
                     f"alone does not fix the memory (an 00S has been seen "
-                    f"with 128 MB DDR3 on QFN, not the 00s image's 512 MB "
-                    f"BGA), and with -f the file decides, not -c. If no "
+                    f"with 128 MB DDR3, not the 00s image's 512 MB), and "
+                    f"with -f the file decides, not -c. If no "
                     f"published image fits, a backup of the board's factory "
                     f"boot area (the first 256 KB of a stock flash dump) "
                     f"carries one that does."
@@ -747,7 +747,7 @@ class HiSiliconCV6xx(BootProtocol):
         ):
             if self._last_failed_frame == ("data", 1) and self._last_frame_refused:
                 # Seen on a Hi3519DV500 kit (DMEBPRO DDR table in flash) given
-                # OpenIPC's boot-hi3519dv500-dmeb image: GSL, board ID and DDR
+                # OpenIPC's u-boot-hi3519dv500-dmeb image: GSL, board ID and DDR
                 # training all pass, the SPL ACKs the U-Boot HEAD and NAKs data
                 # frame 1 -- the image header -- every time; the dmebpro image
                 # boots. A NAK only asks for the frame again, so this stays a

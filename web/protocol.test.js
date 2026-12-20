@@ -435,7 +435,9 @@ const RELEASE_FIXTURE = {
     { name: 'u-boot-hi3536dv100-nor.bin', size: 170804, digest: null },
     // Non-U-Boot assets and the CV6xx boot images must be ignored.
     { name: 'openipc.hi3516ev300-nor-ultimate.tgz', size: 10315993, digest: 'sha256:' + 'a'.repeat(64) },
-    { name: 'boot-hi3516cv608-nor.bin', size: 241664, digest: 'sha256:' + 'b'.repeat(64) },
+    { name: 'u-boot-hi3516cv608-nor.bin', size: 241664, digest: 'sha256:' + 'b'.repeat(64) },
+    { name: 'u-boot-hi3516cv610-00s-128m-nor.bin', size: 237568, digest: 'sha256:' + 'c'.repeat(64) },
+    { name: 'u-boot-hi3519dv500-dmeb-nor.bin', size: 392192, digest: 'sha256:' + 'd'.repeat(64) },
   ],
 };
 

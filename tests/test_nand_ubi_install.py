@@ -660,8 +660,8 @@ async def test_hi3519dv500_nand_install_writes_the_boot_image_and_ubi(monkeypatc
 
     cache = get_cache_dir()
     boot_image = b"D" * 0x5FC00
-    (cache / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(boot_image)
-    (cache / "boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"R" * 0x5FC00)
+    (cache / "u-boot-hi3519dv500-dmeb-nand.bin").write_bytes(boot_image)
+    (cache / "u-boot-hi3519dv500-dmeb-nor.bin").write_bytes(b"R" * 0x5FC00)
     device = FakeNandUBoot()
     seen = _patch_install(monkeypatch, device)
 
@@ -680,7 +680,7 @@ async def test_hi3519dv500_nand_install_writes_the_boot_image_and_ubi(monkeypatc
     )
 
     assert device.commands == EXPECTED_HI3516EV300_NAND_SEQUENCE
-    assert Path(str(seen["burned"])).name == "boot-hi3519dv500-dmeb-nand.bin"
+    assert Path(str(seen["burned"])).name == "u-boot-hi3519dv500-dmeb-nand.bin"
     assert device.tftp_files["u"] == pad_to_size(boot_image, 0xC0000)
     assert device.flash[0x0] == pad_to_size(boot_image, 0xC0000)
     assert device.flash[0x100000] == UBI_IMAGE
@@ -700,7 +700,7 @@ def _hi3519dv500_install(monkeypatch, tmp_path, device, **kw):
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr("sys.platform", "linux")
-    (get_cache_dir() / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
+    (get_cache_dir() / "u-boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
     _patch_install(monkeypatch, device)
     return run_install(
         InstallRequest(
@@ -822,7 +822,7 @@ def _ubifs_install(monkeypatch, tmp_path, device, **kw):
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr("sys.platform", "linux")
-    (get_cache_dir() / "boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
+    (get_cache_dir() / "u-boot-hi3519dv500-dmeb-nand.bin").write_bytes(b"D" * 0x5FC00)
     _patch_install(monkeypatch, device)
     return run_install(
         InstallRequest(

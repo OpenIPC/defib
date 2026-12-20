@@ -7,9 +7,9 @@ Two asset families are published, and which one applies depends on the SoC:
   flash type, because each build carries that flash type's partition layout.
 - Selected classic board variants may publish a dedicated U-Boot release asset.
 - SoCs booted from a signed boot image (hi3516cv608/cv610, hi3519dv500):
-  ``boot-{chip}[-{variant}]-nor.bin`` — a composite image (GSL + DDR tables +
+  ``u-boot-{chip}[-{variant}]-nor.bin`` — a composite image (GSL + DDR tables +
   U-Boot) that the bootrom expects as a single blob. hi3519dv500 also
-  publishes ``boot-{chip}-{variant}-nand.bin``, whose U-Boot drives SPI NAND.
+  publishes ``u-boot-{chip}-{variant}-nand.bin``, whose U-Boot drives SPI NAND.
 
 Caches downloads in a platform-appropriate directory to avoid re-downloading.
 """
@@ -125,24 +125,25 @@ FLASH_TYPES: tuple[str, ...] = ("nor", "nand")
 DEFAULT_FLASH_TYPE = "nor"
 
 # SoCs booted from a signed composite boot image (GSL + DDR tables + U-Boot)
-# publish boot-{chip}[-{variant}]-nor.bin, not a bare U-Boot.
+# publish u-boot-{chip}[-{variant}]-nor.bin, not a bare U-Boot.
 #
 # Variants are board-specific: the hi3516cv610 images carry different DDR
 # tables -- 00g/00s share one (512 MB BGA), 10b another, 20g/20s a third
-# (128 MB DDR3 QFN) -- and 00s-qfn128 is an 00S on 128 MB DDR3 QFN, with the
-# factory table of an H5SVX-50PSD-V2 (#148, OpenIPC/u-boot#302). The chip
+# (128 MB DDR3 QFN) -- and 00s-128m is an 00S board with 128 MB of DDR3 (the
+# 00 parts are BGA with the DDR on the board), with the factory table of an
+# H5SVX-50PSD-V2 (#148, OpenIPC/u-boot#302 and OpenIPC/u-boot#393). The chip
 # SKU alone does not settle the memory, and nothing in the recovery handshake
 # identifies the board, so a variant cannot be guessed -- a chip with more
 # than one published image must be requested explicitly as "chip:variant"
 # (e.g. hi3516cv610:00g).
 BOOT_IMAGE_VARIANTS: dict[str, tuple[str, ...]] = {
     "hi3516cv608": (),  # single image, no variant suffix
-    "hi3516cv610": ("00g", "00s", "00s-qfn128", "10b", "20g", "20s"),
+    "hi3516cv610": ("00g", "00s", "00s-128m", "10b", "20g", "20s"),
     "hi3519dv500": ("dmeb", "dmebpro"),
     # hi3516cv613 and hi3516dv500 have no published boot image yet.
 }
 
-# Boot-image SoCs that also publish a NAND build, boot-{chip}-{variant}-nand.bin
+# Boot-image SoCs that also publish a NAND build, u-boot-{chip}-{variant}-nand.bin
 # (OpenIPC/u-boot#184): its U-Boot has nand/ubi and the UBI layout. The others'
 # one image serves either flash for a RAM boot, so --nand still names it.
 BOOT_IMAGE_NAND: frozenset[str] = frozenset({"hi3519dv500"})
@@ -303,9 +304,9 @@ def asset_name(chip: str, flash_type: str | None = None) -> str | None:
         flash = kind if name in BOOT_IMAGE_NAND else "nor"
         if not variants:
             # Only one image published; any variant suffix is not meaningful.
-            return f"boot-{name}-{flash}.bin"
+            return f"u-boot-{name}-{flash}.bin"
         if variant in variants:
-            return f"boot-{name}-{variant}-{flash}.bin"
+            return f"u-boot-{name}-{variant}-{flash}.bin"
         return None
 
     return None
