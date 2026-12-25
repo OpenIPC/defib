@@ -84,3 +84,4 @@ class InstallRequest:
     debug: bool = False
     usb_path: str = ""
     usb_wait: float = 30.0
+    i2c_speed: int = 400

@@ -9,9 +9,9 @@ from defib.grainmedia.protocol import (
     has_system_header,
     validate_boot_image,
 )
-from defib.grainmedia.recovery import Segment
 from defib.install.firmware import SQUASHFS_MAGIC, UIMAGE_MAGIC, FirmwareBundle
 from defib.profiles.schema import SoCProfile
+from defib.recovery.nor_image import Segment
 
 #: Stages that need the firmware archive.
 FIRMWARE_STAGES = frozenset({"kernel", "rootfs"})

@@ -162,10 +162,10 @@ async def _burn_async(
         logging.basicConfig(level=logging.INFO)
 
     if _recovery_mode_or_exit(chip, output) == "usb":
-        if _is_grainmedia(chip):
+        if _usb_family(chip) != "rockusb":
             _usb_fail(
                 output,
-                f"{chip} has no RAM boot over USB: its updater only reads and writes flash. "
+                f"{chip} has no RAM boot over USB: defib only reads and writes its flash. "
                 "Use `defib install` or `defib restore`.",
             )
         await _burn_usb_async(
@@ -847,6 +847,7 @@ def dump_flash_cmd(
     tftp_port: int = typer.Option(69, "--tftp-port", help="With --tftp: UDP port to receive on; not 69 needs a U-Boot with CONFIG_TFTP_PORT (the Xiongmai RAM build), and then no root"),
     chainload: str = typer.Option("", "--chainload", help="Xiongmai (-c xm530v200): OpenIPC RAM U-Boot uImage to start from the stock U-Boot first"),
     poe_port_override: str = typer.Option("", "--poe-port", help="Explicit PoE port (e.g. ether4) for --power-cycle"),
+    i2c_speed: int = typer.Option(400, "--i2c-speed", help="SigmaStar: I2C clock in kHz, 400 or 100 (for long or poor wires)"),
 ) -> None:
     """Dump flash contents.
 
@@ -867,6 +868,9 @@ def dump_flash_cmd(
     directly over USB instead — pass -c, along with --ddr/--usbplug on
     Rockchip, and -p is not consulted. Use --partition to pull a single named region rather than the
     whole device.
+
+    SigmaStar (-c ssc335) is read through a CH347T programmer wired to the
+    console pins as I2C. The camera is reset before and after.
     """
     import asyncio
     asyncio.run(_dump_flash_async(
@@ -874,6 +878,7 @@ def dump_flash_cmd(
         ddr, usbplug, loader, wait, usb_path, power_cycle,
         tftp=tftp, device_ip=device_ip, tftp_port=tftp_port,
         chainload=chainload, poe_port_override=poe_port_override,
+        i2c_speed=i2c_speed,
     ))
 
 
@@ -884,7 +889,7 @@ async def _dump_flash_async(
     wait: float = 30.0, usb_path: str = "", power_cycle: bool = False,
     *,
     tftp: str = "", device_ip: str = "", tftp_port: int = 69,
-    chainload: str = "", poe_port_override: str = "",
+    chainload: str = "", poe_port_override: str = "", i2c_speed: int = 400,
 ) -> None:
     import json as json_mod
 
@@ -918,12 +923,21 @@ async def _dump_flash_async(
     if chip and not xm_chip and _recovery_mode_or_exit(chip, output) == "usb":
         if tftp:
             fail(f"{chip} is dumped over USB; --tftp needs a U-Boot console")
-        if _is_grainmedia(chip):
+        family = _usb_family(chip)
+        if family == "grainmedia":
             from defib.grainmedia.cli import dump_flash as grainmedia_dump
 
-            await _run_grainmedia(output, grainmedia_dump(
+            await _run_direct(output, grainmedia_dump(
                 chip, output_file, size=size, partition=partition, wait=wait,
                 usb_path=usb_path, power_cycle=power_cycle, output=output,
+            ))
+            return
+        if family == "sigmastar":
+            from defib.sigmastar.cli import dump_flash as sigmastar_dump
+
+            await _run_direct(output, sigmastar_dump(
+                chip, output_file, size=size, partition=partition, wait=wait,
+                usb_path=usb_path, power_cycle=power_cycle, speed=i2c_speed, output=output,
             ))
             return
         await _dump_flash_usb_async(
@@ -2781,8 +2795,9 @@ def install(
              "192.168.1.1 — no host setup, requires DEFIB_POWER_TYPE=rack), "
              "'auto' (pod when power=rack, else host).",
     ),
-    usb_path: str = typer.Option("", "--usb-path", help="GM8126: pin to one physical USB port path (e.g. 1-4.2)"),
-    wait: float = typer.Option(30.0, "--wait", help="GM8126: seconds to wait for the board to enumerate"),
+    usb_path: str = typer.Option("", "--usb-path", help="GM8126, SigmaStar: pin to one physical USB port path (e.g. 1-4.2)"),
+    wait: float = typer.Option(30.0, "--wait", help="GM8126, SigmaStar: seconds to wait for the USB device"),
+    i2c_speed: int = typer.Option(400, "--i2c-speed", help="SigmaStar: I2C clock in kHz, 400 or 100 (for long or poor wires)"),
     output: str = typer.Option("human", "--output", help="Output mode: human, json"),
     debug: bool = typer.Option(False, "-d", "--debug", help="Enable debug logging"),
 ) -> None:
@@ -2814,6 +2829,7 @@ def install(
         debug=debug,
         usb_path=usb_path,
         usb_wait=wait,
+        i2c_speed=i2c_speed,
     )
     asyncio.run(run_install(request))
 
@@ -2839,8 +2855,9 @@ def restore(
              "no host setup, requires DEFIB_POWER_TYPE=rack), "
              "'auto' (pod when power=rack, else host).",
     ),
-    usb_path: str = typer.Option("", "--usb-path", help="GM8126: pin to one physical USB port path (e.g. 1-4.2)"),
-    wait: float = typer.Option(30.0, "--wait", help="GM8126: seconds to wait for the board to enumerate"),
+    usb_path: str = typer.Option("", "--usb-path", help="GM8126, SigmaStar: pin to one physical USB port path (e.g. 1-4.2)"),
+    wait: float = typer.Option(30.0, "--wait", help="GM8126, SigmaStar: seconds to wait for the USB device"),
+    i2c_speed: int = typer.Option(400, "--i2c-speed", help="SigmaStar: I2C clock in kHz, 400 or 100 (for long or poor wires)"),
     output: str = typer.Option("human", "--output", help="Output mode: human, json"),
     debug: bool = typer.Option(False, "-d", "--debug", help="Enable debug logging"),
 ) -> None:
@@ -2849,8 +2866,9 @@ def restore(
     Loads U-Boot to RAM via boot protocol, then uses TFTP to transfer
     partition data and U-Boot commands to write it to flash.
 
-    GM8126 is written over its USB updater instead: the input is one whole-chip
-    dump, and -p and the network options are not consulted.
+    GM8126 is written over its USB updater, and SigmaStar through a CH347T on
+    the console pins: the input is one whole-chip dump, and -p and the network
+    options are not consulted.
 
     The input can be a directory of mtdN files (from a previous dump)
     or a single binary file to write to the entire flash.
@@ -2864,7 +2882,7 @@ def restore(
     asyncio.run(_restore_async(
         chip, dump, port, uboot, flash_type, mtdparts, host_ip, device_ip, nic,
         power_cycle, poe_port_override, tftp_via, output, debug,
-        usb_path, wait,
+        usb_path, wait, i2c_speed,
     ))
 
 
@@ -2872,7 +2890,7 @@ async def _restore_async(
     chip: str, dump: str, port: str, uboot_path: str, flash_type: str,
     mtdparts_arg: str, host_ip: str, device_ip: str, nic: str, power_cycle: bool,
     poe_port_override: str, tftp_via: str, output: str, debug: bool,
-    usb_path: str = "", wait: float = 30.0,
+    usb_path: str = "", wait: float = 30.0, i2c_speed: int = 400,
 ) -> None:
     import json as json_mod
     import logging
@@ -2880,12 +2898,21 @@ async def _restore_async(
 
     from rich.console import Console
 
-    if _recovery_mode_or_exit(chip, output) == "usb" and _is_grainmedia(chip):
+    family = _usb_family(chip) if _recovery_mode_or_exit(chip, output) == "usb" else ""
+    if family == "grainmedia":
         from defib.grainmedia.cli import restore as grainmedia_restore
 
-        await _run_grainmedia(output, grainmedia_restore(
+        await _run_direct(output, grainmedia_restore(
             chip, dump, wait=wait, usb_path=usb_path, power_cycle=power_cycle,
             poe_port=poe_port_override, output=output,
+        ))
+        return
+    if family == "sigmastar":
+        from defib.sigmastar.cli import restore as sigmastar_restore
+
+        await _run_direct(output, sigmastar_restore(
+            chip, dump, wait=wait, usb_path=usb_path, power_cycle=power_cycle,
+            poe_port=poe_port_override, speed=i2c_speed, output=output,
         ))
         return
 
@@ -3622,19 +3649,19 @@ def _recovery_mode_or_exit(chip: str, output: str) -> str:
         raise AssertionError("unreachable") from e  # pragma: no cover
 
 
-def _is_grainmedia(chip: str) -> bool:
+def _usb_family(chip: str) -> str:
     from defib.profiles.loader import usb_family
 
-    return usb_family(chip) == "grainmedia"
+    return usb_family(chip)
 
 
-async def _run_grainmedia(output: str, operation: Coroutine[Any, Any, None]) -> None:
-    """Run one GM8126 operation, reporting its failures as the CLI does."""
-    from defib.grainmedia.protocol import GrainMediaError
+async def _run_direct(output: str, operation: Coroutine[Any, Any, None]) -> None:
+    """Run one GM8126 or SigmaStar operation, reporting failures as the CLI does."""
+    from defib.recovery.nor_image import NorError
 
     try:
         await operation
-    except (GrainMediaError, ValueError, OSError) as e:
+    except (NorError, ValueError, OSError) as e:
         _usb_fail(output, str(e))
 
 
