@@ -263,7 +263,8 @@ class TestPerFlashTypeUBoot:
     )
     NOR_ONLY = ("hi3516ev100", "hi3516cv100", "hi3516cv200", "hi3518cv100",
                 "hi3518ev100", "hi3519v101", "hi3520dv200", "gm8126",
-                "hi3518av100", "hi3536cv100", "hi3536dv100")
+                "hi3518av100", "hi3536cv100", "hi3536dv100",
+                "ssc333", "ssc335", "ssc337")
     FORMER_LEGACY_NAND = ("hi3516av100", "hi3516av200", "hi3516dv100", "hi3518ev200")
     T40 = ("t40a", "t40n", "t40xp")
 

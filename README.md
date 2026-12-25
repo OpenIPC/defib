@@ -81,6 +81,52 @@ the vendor's U-Boot has every 32-bit word reversed, and `restore` refuses it.
 Linux needs root or a udev rule for `1233:5677`; Windows needs the WinUSB
 driver on that device.
 
+## SigmaStar SSC335, SSC333, SSC337
+
+The console pins of these SoCs double as an I2C port to the flash, so a camera
+is read and written without desoldering, also when its bootloader is gone. It
+takes a **CH347T** programmer in mode 1 (`1a86:55db`); a USB-UART adapter
+cannot do it. SPI NOR up to 16 MiB. Tested on an Anjoy MC-J10 (SSC335) only.
+
+Use 3.3 V, disconnect the UART adapter, and power the camera from its own
+supply. On programmer boards with a ZIF socket these are the pins of the I2C
+memory ("24") half:
+
+| CH347T | "24" socket pin | Camera console |
+|---|---|---|
+| SDA (chip pin 12) | 5 | TX |
+| SCL (chip pin 11) | 6 | RX |
+| GND | 4 | GND |
+
+```bash
+uv tool install 'defib[sigmastar] @ git+https://github.com/OpenIPC/defib'
+defib dump-flash -c ssc335 -o backup.bin
+defib install -c ssc335 --firmware openipc.ssc335-nor-lite-split.tgz
+defib restore -c ssc335 -i backup.bin
+```
+
+If nothing answers, check the camera's power, then swap TX and RX.
+
+Every command resets the camera twice: once to stop it, so that it does not use
+the flash meanwhile, and once to start it at the end. `install` and `restore`
+first save the whole flash to `<chip>-backup-<time>.bin` in the current
+directory (it may hold Wi-Fi keys). After an interrupted write, run the same
+command again. 8 MB takes about 4 minutes to read; `--i2c-speed 100` is slower
+and helps with long wires.
+
+`install` over the vendor's firmware replaces the whole flash and prints the
+vendor's MAC address. Over OpenIPC it keeps the environment unless `--wipe-env`,
+and `rootfs_data` unless `--wipe-rootfs-data` or the new firmware moves it.
+
+Linux needs root or this udev rule; Windows needs the WinUSB driver on
+interface 2 of the programmer:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55db", TAG+="uaccess"
+```
+
+Save it as `/etc/udev/rules.d/70-ch347.rules` and replug the programmer.
+
 ## Xiongmai XM530V200
 
 Backs the flash up from the camera's own password-gated U-Boot (it prints

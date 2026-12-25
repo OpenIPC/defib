@@ -46,12 +46,13 @@ class SoCProfile(BaseModel):
             "the loader blobs are named by LOADER_* instead."
         ),
     )
-    usb_family: Literal["rockusb", "grainmedia"] = Field(
+    usb_family: Literal["rockusb", "grainmedia", "sigmastar"] = Field(
         default="rockusb", alias="USB_FAMILY",
         description=(
             "USB recovery only. Which protocol the recovery device speaks: "
-            "Rockchip's MaskROM and usbplug, or Grain Media's updater, which "
-            "needs no loader."
+            "Rockchip's MaskROM and usbplug, Grain Media's updater, which "
+            "needs no loader, or an I2C programmer on a SigmaStar console, "
+            "where the USB device is the programmer and not the SoC."
         ),
     )
     prestep0: list[int] | None = Field(

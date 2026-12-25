@@ -72,6 +72,7 @@ PER_FLASH_TYPE_UBOOT: frozenset[str] = frozenset({
     "gm8126",
     "hi3518av100", "hi3536cv100", "hi3536dv100",
     "t40a", "t40n", "t40xp",
+    "ssc333", "ssc335", "ssc337",
 }) | CLASSIC_SPLIT_SOCS
 
 # Of those, the SoCs with no NAND build published: asking for one finds none.
@@ -80,6 +81,7 @@ NOR_ONLY_UBOOT: frozenset[str] = frozenset({
     "hi3516cv100", "hi3516cv200", "hi3518cv100", "hi3518ev100", "hi3519v101",
     "hi3520dv200",
     "hi3518av100", "hi3536cv100", "hi3536dv100",
+    "ssc333", "ssc335", "ssc337",
 })
 
 # The firmware package a chip installs, where it is not the chip's own: one
@@ -110,6 +112,8 @@ NOR_SPLIT_SOCS: frozenset[str] = frozenset({
     # Split-only, like hi3516cv6xx: its kernel fills the 2 MiB slot, so no
     # fixed-slot package can ship beside the split one.
     "hi3516ev300",
+    # SigmaStar infinity6B0
+    "ssc333", "ssc335", "ssc337",
 }) | CLASSIC_SPLIT_SOCS
 
 # NOR boot area -- (boot partition size, env partition size) -- where it is

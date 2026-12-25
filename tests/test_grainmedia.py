@@ -19,10 +19,12 @@ import pytest
 
 from defib.grainmedia import cli, device, protocol as p
 from defib.grainmedia.images import install_segments, restore_segments
-from defib.grainmedia.recovery import GrainMediaRecovery, Segment, check_segments
+from defib.grainmedia.recovery import GrainMediaRecovery
 from defib.install.model import InstallRequest
 from defib.profiles.loader import load_profile, usb_family
 from defib.profiles.schema import SoCProfile
+from defib.recovery import nor_image
+from defib.recovery.nor_image import Segment, check_segments
 
 MIB = 0x100000
 
@@ -441,8 +443,8 @@ class TestCommands:
         assert not [e for e in board.log if e[0] != "geometry"]
 
     def test_reserved_names_differ(self, board, tmp_path, monkeypatch):
-        monkeypatch.setattr(cli.time, "strftime", lambda _: "now")
-        assert len({cli._reserve_backup("gm8126") for _ in range(3)}) == 3
+        monkeypatch.setattr(nor_image.time, "strftime", lambda _: "now")
+        assert len({nor_image.reserve_backup("gm8126") for _ in range(3)}) == 3
 
     def test_power_errors_are_reported(self, board, tmp_path, monkeypatch):
         from typer.testing import CliRunner

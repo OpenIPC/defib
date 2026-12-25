@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from typing import Protocol
 
 from defib.grainmedia import protocol as p
 from defib.grainmedia.protocol import Command, GrainMediaError
 from defib.recovery.events import ProgressEvent, Stage
+from defib.recovery.nor_image import ProgressCallback, Segment, check_segments
 
 #: 32 KiB per read.
 READ_PAGES = 128
@@ -26,46 +26,10 @@ READ_SIZE = READ_PAGES * p.PAGE_SIZE
 
 SIZES = (0x100000, 0x200000, 0x400000, 0x800000)
 
-ProgressCallback = Callable[[ProgressEvent], None]
-
 
 class CommandDevice(Protocol):
     def command(self, command: Command, data_out: bytes = b"") -> bytes: ...
     def close(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class Segment:
-    """What a range of flash must hold. ``data`` is padded with FF to a block."""
-
-    name: str
-    offset: int
-    data: bytes
-
-    def __post_init__(self) -> None:
-        if self.offset % p.ERASE_SIZE:
-            raise ValueError(f"{self.name}: offset {self.offset:#x} is not 64 KiB aligned")
-        if not self.data:
-            raise ValueError(f"{self.name}: no data")
-
-    @property
-    def end(self) -> int:
-        blocks = (len(self.data) + p.ERASE_SIZE - 1) // p.ERASE_SIZE
-        return self.offset + blocks * p.ERASE_SIZE
-
-
-def check_segments(segments: Sequence[Segment], flash_size: int) -> list[Segment]:
-    """Sort segments, refusing overlaps and anything past the chip."""
-    ordered = sorted(segments, key=lambda s: s.offset)
-    for before, after in zip(ordered, ordered[1:]):
-        if before.end > after.offset:
-            raise GrainMediaError(f"{before.name} overlaps {after.name}")
-    for segment in ordered:
-        if segment.end > flash_size:
-            raise GrainMediaError(
-                f"{segment.name} ends at {segment.end:#x}, past the {flash_size:#x}-byte flash"
-            )
-    return ordered
 
 
 class GrainMediaRecovery:

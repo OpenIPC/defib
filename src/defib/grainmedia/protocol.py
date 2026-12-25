@@ -12,6 +12,8 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from defib.recovery.nor_image import NorError
+
 GRAINMEDIA_VID = 0x1233
 
 CBW_SIGNATURE = b"USBC"
@@ -49,8 +51,8 @@ IMAGE_MAGIC = 0x805A474D
 NSBOOT_LOAD_SIZE = 0x5000
 
 
-class GrainMediaError(Exception):
-    """Protocol or device failure during GM8126 USB recovery."""
+#: The shared layout checks raise it too, so it is the shared error itself.
+GrainMediaError = NorError
 
 
 @dataclass(frozen=True)

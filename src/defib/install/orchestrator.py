@@ -194,13 +194,18 @@ async def run_install(request: InstallRequest) -> None:
             mode = recovery_mode(chip)
         except ValueError as exc:
             fail(str(exc))
-        if mode == "usb" and usb_family(chip) == "grainmedia":
-            from defib.grainmedia.cli import install as grainmedia_install
-            from defib.grainmedia.protocol import GrainMediaError
+        family = usb_family(chip) if mode == "usb" else ""
+        if family in ("grainmedia", "sigmastar"):
+            from defib.recovery.nor_image import NorError
+
+            if family == "grainmedia":
+                from defib.grainmedia.cli import install as direct_install
+            else:
+                from defib.sigmastar.cli import install as direct_install
 
             try:
-                await grainmedia_install(request)
-            except (GrainMediaError, ValueError, OSError, tarfile.TarError) as exc:
+                await direct_install(request)
+            except (NorError, ValueError, OSError, tarfile.TarError) as exc:
                 fail(str(exc))
             return
         if mode == "usb":

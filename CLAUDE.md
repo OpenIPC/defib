@@ -21,7 +21,9 @@ boot ROM before any OS exists. Two recovery families, selected per chip by the
   path at all: recovery is USB-only, via MaskROM vendor control transfers that
   push a DDR blob and a "usbplug" into SRAM, after which the board speaks a
   USB-MSC-shaped bulk protocol. See `src/defib/rockusb/__init__.py`. Also Grain
-  Media `gm8126`, another protocol (`USB_FAMILY: "grainmedia"`).
+  Media `gm8126`, another protocol (`USB_FAMILY: "grainmedia"`), and SigmaStar
+  `ssc333/335/337` (`"sigmastar"`), where the USB device is a CH347T programmer
+  on the console pins and not the SoC.
 
 Python 3.11+ async codebase (~15k LOC under `src/`) plus a bare-metal ARM32 C
 flash agent (~4k LOC in `agent/`).
@@ -83,7 +85,7 @@ five CI jobs in `.github/workflows/ci.yml` run (`test`, `fuzz`, `lint`,
    `BootProtocol`, registered via the `@register` decorator and exposed as entry
    points in pyproject.toml:
    - `HiSiliconStandard` — matches **any chip that has a profile JSON**, i.e. all
-     113; classic init_bootmode handshake
+     117; classic init_bootmode handshake
    - `HiSiliconV500` — `gk7205v500/510/530`, `xm7205v500/510/530`; different handshake
    - `HiSiliconCV6xx` — `hi3516cv608/610/613`, `hi3516dv500`, `hi3519dv500`; multi-stage
    - `Novatek` — `nt98560/561/562/566`, `nt98321/323`, `nt98532/533`; 16-byte commands,
@@ -131,6 +133,25 @@ swapped at the USB edge only. Page 0 is erased first and programmed last, and
 nothing is written that cannot be read back. Known from static analysis only:
 **not tried on hardware**.
 
+### SigmaStar over the console pins (`src/defib/sigmastar/`)
+
+The console pads are also I2C slaves (TX = SDA, RX = SCL): 0x49 bridges to the
+SPI flash, 0x59 reaches registers. `ch347.py` (CH347T packets), `bridge.py` (the
+slaves), `nor.py`, `recovery.py` (`SigmaStarRecovery`), `images.py` (layout, die
+check), `cli.py`. They answer with a blank flash and with Linux running. The
+bridge survives a SoC reset and keeps the boot ROM off the flash, so
+`park()` = bridge on + reset leaves the CPU idle, and nothing is written
+without it. **Turn the bridge off (`0x24`) before the last reset**, or the
+camera does not boot. After a NACKed address the CH347T returns `FF` without
+clocking: only the ACK tells that from erased flash. An ACK is not proof of a camera
+either: one without power holds SDA low and every address "answers", so
+`present()` also asks an unused one. Linux printing on the console spoils
+about one probe in 400, so attaching goes by a majority and parking retries. Send `0x11` once per SPI
+command. Verified on an Anjoy MC-J10 (SSC335).
+
+`recovery/nor_image.py` holds what this and `grainmedia/` share: segments,
+backup before write, output.
+
 ### Flash agent (`agent/`)
 
 Bare-metal ARM32 C loaded onto the camera after SPL boot. COBS-framed binary
@@ -152,7 +173,7 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
 
 ### Other key modules
 
-- **Profiles** (`src/defib/profiles/`) — 113 JSON SoC definitions in `data/`,
+- **Profiles** (`src/defib/profiles/`) — 117 JSON SoC definitions in `data/`,
   validated with Pydantic (`schema.py`). `defib list-chips` combines those
   profiles with hardcoded V500/CV6xx chips and exact registered vendor-U-Boot
   migration selectors.
@@ -188,7 +209,8 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
   `PER_FLASH_TYPE_UBOOT` (the u-boot-xmedia ones: hi3516ev200/ev300,
   hi3518ev300, hi3516dv200, gk7205v500/v510/v530; and the OpenIPC/u-boot
   gk7202v300, gk7205v200/v300, gk7605v100, gk7201v200, hi3516cv300,
-  hi3516ev100, gm8126, hi3518av100, hi3536cv100/dv100, t40a/n/xp; and the
+  hi3516ev100, gm8126, ssc333/335/337, hi3518av100, hi3536cv100/dv100, t40a/n/xp;
+  and the
   classic HiSilicon parts in `CLASSIC_SPLIT_SOCS`: hi3516av100/av200/av300,
   cv100/cv200/cv500, dv100/dv300, hi3518cv100/ev100/ev200, hi3519v101,
   hi3520dv200) publish `u-boot-<chip>-nor.bin` and `-nand.bin`, so callers
@@ -258,7 +280,8 @@ speculatively, to see an error message, or to "check whether the board responds"
 | **Irreversibly erases and writes flash** | `install`, `restore`, `agent flash`, `agent write`, `agent nand write-page\|erase-block`, TUI Flash Doctor write paths |
 
 `burn` only uploads into RAM, but it still power-cycles the board and can leave
-it parked in download mode — recoverable with another power cycle.
+it parked in download mode — recoverable with another power cycle. On SigmaStar
+`dump-flash` resets the running camera before and after reading.
 
 Taking a backup first:
 
@@ -362,6 +385,7 @@ regression (#121).
      Luckfox shows `2207:0019` and must not match), `LOADER_DDR`,
      `LOADER_USBPLUG`, `PARTITIONS`. See `rv1106.json`. With
      `USB_FAMILY: "grainmedia"` the loaders do not apply; see `gm8126.json`.
+     `"sigmastar"` needs nothing more; see `ssc335.json`.
    - A file containing only another profile's filename is an alias.
    - **Exception:** chips in the V500 or CV6xx families must *not* get a profile
      JSON. They are listed in frozensets in their protocol class, and a profile
