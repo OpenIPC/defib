@@ -290,6 +290,11 @@ def master(camera: FakeCamera, speed: int = 400) -> Ch347I2c:
     return Ch347I2c(FoundProgrammer(camera, 1, 2, (3,)), speed)
 
 
+def short_id(value: object) -> str | None:
+    """Keep images out of test names: Windows refuses names over 32 KB."""
+    return f"{len(value)}-bytes" if isinstance(value, bytes) else None
+
+
 def attach(camera: FakeCamera) -> SigmaStarRecovery:
     return SigmaStarRecovery(master(camera))
 
@@ -598,7 +603,7 @@ class TestImages:
         (b"\xff" * 0x20000, "no SigmaStar IPL"),
         (uboot() + b"x" * 0x20000, "its partition"),
         (uboot()[:0x20000], "name its die"),
-    ])
+    ], ids=short_id)
     def test_uboot(self, image, match):
         with pytest.raises(SigmaStarError, match=match):
             images.check_uboot(image, "ssc335")
@@ -684,7 +689,7 @@ class TestCommands:
         (stock_flash(), {"skip_stages": ("env",), "wipe_env": True}, "needs the env"),
         (openipc_flash(3), {"skip_stages": ("rootfs-data",)}, "cannot be kept"),
         (stock_flash().replace(b"I6B0", b"I6E#"), {}, "this camera is I6E"),
-    ])
+    ], ids=short_id)
     async def test_refusals_write_nothing_and_restart(self, camera, tmp_path, flash, kw, match):
         camera.flash[:] = flash
         with pytest.raises(NorError, match=match):
@@ -776,7 +781,7 @@ class TestCommands:
         (stock_flash()[:-BLOCK], "whole-chip"),
         (b"\xff" * MIB, "no SigmaStar IPL"),
         (stock_flash().replace(b"I6B0", b"I6E#"), "the dump is built for I6E"),
-    ])
+    ], ids=short_id)
     async def test_restore_refusals(self, camera, tmp_path, image, match):
         (tmp_path / "in.bin").write_bytes(image)
         with pytest.raises(NorError, match=match):
