@@ -470,3 +470,37 @@ async def test_session_does_not_retry_a_failure_marked_final(monkeypatch):
     assert call_count["send_firmware"] == 1
     assert power.cycle_count == 1
     assert not [e for e in logs if "retry" in e.message.lower()]
+
+
+@pytest.mark.asyncio
+async def test_every_head_gives_the_length_of_its_block(monkeypatch):
+    """Two chips have 72-byte blocks: a HEAD that says 64 cuts their code off."""
+    from defib.profiles.loader import list_chips, load_profile
+
+    sent: list[bytes] = []
+
+    async def record(self, transport, frame_data, retries, timeout):  # noqa: ARG001
+        sent.append(frame_data)
+        return True
+
+    monkeypatch.setattr(HiSiliconStandard, "_send_frame_with_retry", record)
+    lengths = {}
+    for chip in list_chips():
+        profile = load_profile(chip)
+        if profile.recovery != "uart":
+            continue
+        proto = HiSiliconStandard()
+        proto.set_profile(profile)
+        sent.clear()
+        transport = MockTransport()
+        transport.enqueue_rx(b"\xaa")
+        assert await proto._send_ddr_step(transport, profile) is None
+        blocks = [len(f) - 5 for f in sent if f[0] == 0xDA]
+        heads = [int.from_bytes(f[4:8], "big") for f in sent if f[0] == 0xFE]
+        if profile.prestep_data is not None:
+            blast = transport.all_tx_data
+            heads.append(int.from_bytes(blast[5:9], "big"))
+            blocks.append(len(profile.prestep_data))
+        assert heads == blocks, chip
+        lengths[chip] = blocks[0]
+    assert {chip for chip, n in lengths.items() if n != 64} == {"hi3531dv200", "hi3559av100"}

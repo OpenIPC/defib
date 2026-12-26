@@ -6,7 +6,7 @@ followed by DDR step, SPL, and U-Boot transfer using HEAD/DATA/TAIL frames.
 Protocol flow:
 1. Device sends 0x20 bytes on UART at 115200 8N1
 2. Host detects 5x 0x20, sends 0xAA → device enters boot mode
-3. Transfer DDR init step (64 bytes) to SRAM
+3. Transfer DDR init step (64 bytes, 72 on 64-bit ARM) to SRAM
 4. Transfer SPL to SRAM
 5. Transfer U-Boot to DDR
 """
@@ -374,10 +374,11 @@ class HiSiliconStandard(BootProtocol):
         import time
 
         addr = profile.ddr_step_address
-        head_frame = HeadFrame(length=64, address=addr).encode()
+        length = len(profile.prestep_data or profile.ddr_step_data)
+        head_frame = HeadFrame(length=length, address=addr).encode()
         logger.debug(
-            "sendFrameForStart: blasting 0xAA+HEAD(64, 0x%08X) for 30s",
-            addr,
+            "sendFrameForStart: blasting 0xAA+HEAD(%d, 0x%08X) for 30s",
+            length, addr,
         )
 
         deadline = time.monotonic() + 30.0
@@ -407,20 +408,24 @@ class HiSiliconStandard(BootProtocol):
         """Send DDR initialization steps to SRAM.
 
         Matches HiTool's exact sequence:
-        1. sendFrameForStart: blast HEAD(64, ADDRESS0) until ACK (handshake)
+        1. sendFrameForStart: blast HEAD(length, ADDRESS0) until ACK (handshake)
         2. For each step (PRESTEP0, DDRSTEP0, PRESTEP1): HEAD+DATA+TAIL
+
+        Each HEAD gives the length of its own block. That is 64 bytes, but 72
+        for the AArch64 code of hi3531dv200 and hi3559av100, whose last literal
+        is at 0x40.
 
         Returns ``None`` on success, or a string describing which sub-step
         failed.  Distinguishes handshake failure from frame-send failures
         so error messages aren't misleading.
         """
-        _emit(on_progress, ProgressEvent(
-            stage=Stage.DDR_INIT, bytes_sent=0, bytes_total=64,
-            message="Sending DDR step",
-        ))
-
         addr = profile.ddr_step_address
         prestep = profile.prestep_data
+        ddr_data = profile.ddr_step_data
+        _emit(on_progress, ProgressEvent(
+            stage=Stage.DDR_INIT, bytes_sent=0, bytes_total=len(ddr_data),
+            message="Sending DDR step",
+        ))
 
         # sendFrameForStart: blast HEAD as handshake (HiTool approach)
         if prestep is not None:
@@ -432,7 +437,7 @@ class HiSiliconStandard(BootProtocol):
                 "=== PRESTEP0 === address=0x%08X data=%d bytes",
                 addr, len(prestep),
             )
-            if not await self._send_head(transport, 64, addr):
+            if not await self._send_head(transport, len(prestep), addr):
                 return "PRESTEP0 HEAD frame not ACKed"
             if not await self._send_data(transport, 1, prestep):
                 return "PRESTEP0 DATA frame not ACKed"
@@ -442,10 +447,9 @@ class HiSiliconStandard(BootProtocol):
         # DDRSTEP0: actual DDR init trigger
         logger.debug(
             "=== DDR STEP === address=0x%08X data=%d bytes",
-            addr, len(profile.ddr_step_data),
+            addr, len(ddr_data),
         )
-        ddr_data = profile.ddr_step_data
-        if not await self._send_head(transport, 64, addr):
+        if not await self._send_head(transport, len(ddr_data), addr):
             return "DDRSTEP0 HEAD frame not ACKed"
 
         if not await self._send_data(transport, 1, ddr_data):
@@ -469,7 +473,7 @@ class HiSiliconStandard(BootProtocol):
                 logger.debug("PRESTEP1 TAIL not ACKed (non-fatal)")
 
         _emit(on_progress, ProgressEvent(
-            stage=Stage.DDR_INIT, bytes_sent=64, bytes_total=64,
+            stage=Stage.DDR_INIT, bytes_sent=len(ddr_data), bytes_total=len(ddr_data),
             message="DDR step complete",
         ))
         return None

@@ -218,15 +218,10 @@ function parseCv6xxBoot(data) {
 const V500_SOCS = new Set(["gk7205v500","gk7205v510","gk7205v530","xm7205v500","xm7205v510","xm7205v530"]);
 const CV6XX_SOCS = new Set(["hi3516cv608","hi3516cv610","hi3516cv613","hi3516dv500","hi3519dv500"]);
 
-/**
- * The DDR blocks of a standard-protocol profile, in sending order. The HEAD of
- * PRESTEP0 and DDRSTEP0 says 64 bytes whatever their length, as in the CLI.
- */
+/** The DDR blocks of a standard-protocol profile, in sending order. */
 function ddrSteps(profile) {
-  const step = (name, key, length) => profile[key]
-    ? [{ name, length: length || profile[key].length, data: new Uint8Array(profile[key]) }] : [];
-  return [...step('DDR pre-step', 'PRESTEP0', 64), ...step('DDR step', 'DDRSTEP0', 64),
-    ...step('DDR check', 'PRESTEP1')];
+  const step = (name, key) => profile[key] ? [{ name, data: new Uint8Array(profile[key]) }] : [];
+  return [...step('DDR pre-step', 'PRESTEP0'), ...step('DDR step', 'DDRSTEP0'), ...step('DDR check', 'PRESTEP1')];
 }
 
 /**
