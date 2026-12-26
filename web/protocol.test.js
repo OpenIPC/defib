@@ -691,6 +691,38 @@ describe('splUploadSize', () => {
   });
 });
 
+describe('chips with a PRESTEP0', () => {
+  const { ddrSteps, isStartAck, zeroLongFfRuns, splUploadSize } = require('./protocol.js');
+
+  it('sends the DDR blocks in the order of the CLI', () => {
+    const steps = p => ddrSteps(p).map(({ length, data }) => [length, ...data]);
+    assert.deepEqual(steps({ DDRSTEP0: [2] }), [[64, 2]]);
+    assert.deepEqual(steps({ PRESTEP0: [1], DDRSTEP0: [2], PRESTEP1: [3, 4] }), [[64, 1], [64, 2], [2, 3, 4]]);
+  });
+
+  it('takes an ACK among markers, but no echo and no console text', () => {
+    assert.ok(isStartAck([0xaa]) && isStartAck([0x20, 0x20, 0x00, 0xaa]));
+    assert.ok(!isStartAck([]) && !isStartAck([0x20, 0x20]));
+    assert.ok(!isStartAck([0xaa, 0xfe, 0x00, 0xff, 0x01]));
+    assert.ok(!isStartAck([0x08, 0x20, 0x08, 0xaa]));
+    assert.ok(!isStartAck([...Buffer.from('login: '), 0xaa]));
+  });
+
+  it('zeroes FF runs of 12 and more, and only those', () => {
+    const image = Uint8Array.of(1, ...Array(11).fill(255), 2, ...Array(12).fill(255), 3, ...Array(20).fill(255));
+    const want = Uint8Array.of(1, ...Array(11).fill(255), 2, ...Array(12).fill(0), 3, ...Array(20).fill(0));
+    assert.deepEqual(zeroLongFfRuns(image), want);
+    assert.equal(image[13], 255);
+  });
+
+  it('cuts the SPL of any image at its payload', () => {
+    const image = new Uint8Array(0x8000);
+    image.set([0x5d, 0, 0, 0x80, 0], 0x52F0);
+    assert.equal(splUploadSize(image, 'hi3751v100', 0x6000), 0x6000);
+    assert.equal(splUploadSize(image, 'hi3751v100', 0x6000, true), 0x5000);
+  });
+});
+
 describe('fwAssetName', () => {
   const { fwAssetName, parseReleaseAssets } = require('./protocol.js');
   it('names the -nor build', () => {
