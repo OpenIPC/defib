@@ -17,7 +17,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { FRAME_BLAST_SOCS, SPL_SRAM_LIMIT } = require('./protocol.js');
+const { SPL_SRAM_LIMIT } = require('./protocol.js');
 const { SOCS: SIGMASTAR_SOCS } = require('./sigmastar.js');
 
 const REPO_ROOT = path.join(__dirname, '..');
@@ -68,40 +68,14 @@ describe('web PROFILES vs CLI profile data', () => {
       `web-only chips with no resolvable CLI profile: ${orphans.join(', ')}`);
   });
 
-  it('FRAME_BLAST_SOCS matches the chips whose resolved profile has PRESTEP0', () => {
-    const expected = Object.keys(webProfiles)
-      .filter(c => {
-        const p = resolveProfile(c);
-        return p && p.PRESTEP0 != null;
-      })
-      .sort();
-    const actual = [...FRAME_BLAST_SOCS].sort();
-
-    const missing = expected.filter(c => !FRAME_BLAST_SOCS.has(c));
-    const extra = actual.filter(c => !expected.includes(c));
-
-    assert.deepEqual(missing, [],
-      `these chips need a frame-blast handshake but are not in FRAME_BLAST_SOCS, ` +
-      `so the UI will let users start a recovery that cannot succeed: ${missing.join(', ')}`);
-    assert.deepEqual(extra, [],
-      `these are listed in FRAME_BLAST_SOCS but their resolved profile has no ` +
-      `PRESTEP0, so they are being blocked for no reason: ${extra.join(', ')}`);
-  });
-
-  it('the web build does not claim to send PRESTEP0 it has no data for', () => {
-    // If a future change starts shipping PRESTEP0 in the web blob, the
-    // frame-blast path must be implemented in protocol.js at the same time —
-    // otherwise the data is inert and the block list above silently wrong.
-    const withPrestep = Object.entries(webProfiles)
-      .filter(([, p]) => p.PRESTEP0 != null)
-      .map(([c]) => c);
-    const protocolSrc = fs.readFileSync(path.join(__dirname, 'protocol.js'), 'utf8');
-    const implemented = /function\s+buildPrestepFrames|sendFrameForStart/.test(protocolSrc);
-    if (withPrestep.length > 0) {
-      assert.ok(implemented,
-        `web PROFILES now carry PRESTEP0 for ${withPrestep.join(', ')} but ` +
-        `protocol.js still has no frame-blast implementation — either implement ` +
-        `it or drop the data`);
+  // PRESTEP0 also selects how the bootrom is started: without it the page
+  // would try the wrong handshake (defib#121).
+  it('every chip has the same data as in the CLI', () => {
+    for (const [chip, web] of Object.entries(webProfiles)) {
+      const cli = resolveProfile(chip);
+      for (const key of ['PRESTEP0', 'DDRSTEP0', 'PRESTEP1', 'ADDRESS', 'FILELEN', 'STEPLEN']) {
+        assert.deepEqual(web[key], cli[key], `${chip} ${key}`);
+      }
     }
   });
 });

@@ -322,8 +322,6 @@ Safety properties already built in — do not re-derive or undo them:
 - `agent flash` skips all-`0xFF` sectors and verifies CRC32 (`--no-verify` opts out).
 - `FlashPartition` carries `sectors` as well as `lba` specifically so an oversized
   image cannot be written through into the next partition.
-- The web UI refuses frame-blast SoCs (`FRAME_BLAST_SOCS` in `web/protocol.js`)
-  instead of failing at the wire.
 
 ### Serial ports, baud rates, privileges
 
@@ -397,11 +395,10 @@ regression (#121).
    files and carries a hand-maintained copy of the profile data; nothing
    regenerates it. Then run `node --test web/profile-parity.test.js`, which
    exists precisely to catch this drift.
-3. If the chip needs it, add it to `FRAME_BLAST_SOCS` in `web/protocol.js`.
-4. For flash-agent support, add a per-SoC stanza to `agent/Makefile` with the
+3. For flash-agent support, add a per-SoC stanza to `agent/Makefile` with the
    right `LOAD_ADDR` (and `SPI_DRIVER = hisfc350` for V1-era parts), then
    `make -C agent SOC=<soc>`.
-5. `uv run pytest tests/test_profiles.py -x` walks the whole data directory.
+4. `uv run pytest tests/test_profiles.py -x` walks the whole data directory.
 
 Contributing a profile you could not test is fine — say so in the commit
 message, as `500c95d` ("untested, mirrors gk7205v200") does.
