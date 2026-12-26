@@ -346,6 +346,10 @@ describe('Camera', () => {
       await camera.connect(0);
       await assert.rejects(camera.park(), match);
       assert.equal(camera.parked, false);
+      // Whoever may have stopped the camera has to start it again.
+      assert.equal(camera.held, fault !== 'registerSlave');
+      if (camera.held) await camera.startCamera();
+      assert.ok(fake.cpu === 'linux' && !fake.bridgeOn && !camera.held);
     });
   }
 

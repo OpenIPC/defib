@@ -453,6 +453,9 @@ const SigmaStar = (() => {
       this.probeMs = probeMs;
       this.resetMs = resetMs;
       this.parked = false;
+      // Set before park() first takes the flash: from then on, also when it
+      // fails, the camera may need startCamera() or a power cut to run.
+      this.held = false;
       // Set before the first erase: the flash may no longer be bootable.
       this.touched = false;
       this.flashSize = 0;
@@ -486,6 +489,7 @@ const SigmaStar = (() => {
       if (!await bridge.answers(REGISTER_SLAVE)) throw new SigmaStarError('The register slave does not answer.');
       // The receiver doubles as the reset's witness: a reset turns it on.
       await bridge.disableConsoleRx();
+      this.held = true;
       await bridge.start();
       await bridge.reset();
       await sleep(this.resetMs);
@@ -519,7 +523,7 @@ const SigmaStar = (() => {
     async startCamera() {
       await this.bridge.stop();
       await this.bridge.reset();
-      this.parked = false;
+      this.parked = this.held = false;
     }
 
     async read(at, length, onProgress = () => {}) {

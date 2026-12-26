@@ -1733,6 +1733,17 @@ async function sstarDisconnect() {
   if (camera) await camera.close();
 }
 
+/** Start the camera and let go of it. False, with the way out in the log, when that fails. */
+async function sstarStart() {
+  let started = true;
+  try { await sstar.camera.startCamera(); } catch (e) {
+    started = false;
+    log(`The camera did not restart: ${e.message} Cut its power once to start it.`, 'error');
+  }
+  await sstarDisconnect();
+  return started;
+}
+
 async function sstarConnect() {
   let device;
   try { device = await navigator.usb.requestDevice({ filters: SigmaStar.USB_FILTERS }); } catch (e) {
@@ -1755,8 +1766,8 @@ async function sstarConnect() {
       setRecoveryHint('Reading the flash. Keep this tab open and the camera powered.');
       sstar.backup = await camera.backup(sstarProgress('Backup'));
     } catch (e) {
-      if (camera.parked) await camera.startCamera().catch(() => {});
-      await sstarDisconnect();
+      if (!camera.held) await sstarDisconnect();
+      else if (!await sstarStart()) throw new Error(`${e.message} Cut the camera's power once to start it.`);
       throw e;
     }
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -1782,7 +1793,10 @@ function sstarSave() {
 
 function sstarRestart() {
   return sstarRun(async () => {
-    try { await sstar.camera.startCamera(); } finally { await sstarDisconnect(); }
+    if (!await sstarStart()) {
+      setRecoveryHint('The camera did not restart. Cut its power once to start it.', 'warn');
+      return;
+    }
     log('The camera is starting from its flash.', 'info');
     setRecoveryHint('The camera is starting. Connect again to write.', 'success');
   });
@@ -1804,13 +1818,10 @@ function sstarWrite() {
       throw new Error(`${e.message} The write is not complete, so the camera may not start. ` +
         (lost ? 'Connect again and write again; keep the first backup.' : 'Write again.'));
     }
-    try { await camera.startCamera(); } catch (e) {
-      log(`Written and verified, but the restart failed: ${e.message} Cut the camera's power once.`, 'warn');
-    }
-    await sstarDisconnect();
+    log('Written and verified.', 'info');
     setProgress(1, 1, 'Write');
-    log('Written and verified. The camera is starting.', 'info');
-    showResult(true, 'Written and verified. The camera is starting from its flash.');
+    showResult(true, await sstarStart() ? 'Written and verified. The camera is starting from its flash.'
+      : 'Written and verified, but the camera did not restart. Cut its power once to start it.');
   });
 }
 
