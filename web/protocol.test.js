@@ -695,9 +695,9 @@ describe('chips with a PRESTEP0', () => {
   const { ddrSteps, isStartAck, zeroLongFfRuns, splUploadSize } = require('./protocol.js');
 
   it('sends the DDR blocks in the order of the CLI', () => {
-    const steps = p => ddrSteps(p).map(({ length, data }) => [length, ...data]);
-    assert.deepEqual(steps({ DDRSTEP0: [2] }), [[64, 2]]);
-    assert.deepEqual(steps({ PRESTEP0: [1], DDRSTEP0: [2], PRESTEP1: [3, 4] }), [[64, 1], [64, 2], [2, 3, 4]]);
+    const steps = p => ddrSteps(p).map(({ data }) => [...data]);
+    assert.deepEqual(steps({ DDRSTEP0: [2] }), [[2]]);
+    assert.deepEqual(steps({ PRESTEP0: [1], DDRSTEP0: [2], PRESTEP1: [3, 4] }), [[1], [2], [3, 4]]);
   });
 
   it('takes an ACK among markers, but no echo and no console text', () => {
