@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { FRAME_BLAST_SOCS, SPL_SRAM_LIMIT } = require('./protocol.js');
+const { SOCS: SIGMASTAR_SOCS } = require('./sigmastar.js');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const DATA_DIR = path.join(REPO_ROOT, 'src', 'defib', 'profiles', 'data');
@@ -118,5 +119,14 @@ describe('SPL SRAM windows', () => {
     }
     assert.ok(Object.keys(fromCli).length > 0);
     assert.deepEqual(SPL_SRAM_LIMIT, fromCli);
+  });
+});
+
+describe('SigmaStar chips', () => {
+  it('SOCS names every CLI profile of that USB family', () => {
+    const fromCli = fs.readdirSync(DATA_DIR)
+      .map(f => f.replace(/\.json$/, ''))
+      .filter(c => resolveProfile(c)?.USB_FAMILY === 'sigmastar');
+    assert.deepEqual([...SIGMASTAR_SOCS].sort(), fromCli.sort());
   });
 });

@@ -53,9 +53,9 @@ uv run mypy src/defib/ --ignore-missing-imports
 # Agent C tests (host-compiled, no cross toolchain needed)
 make -C agent test HOST_CC=gcc
 
-# JS protocol tests — run both; profile-parity guards the web/index.html
+# JS protocol tests — run all; profile-parity guards the web/index.html
 # profile duplicate against src/defib/profiles/data/ drift.
-node --test web/protocol.test.js web/profile-parity.test.js
+node --test web/protocol.test.js web/profile-parity.test.js web/sigmastar.test.js
 
 # Cross-compile flash agent (ARM32; needs arm-none-eabi-gcc + newlib)
 make -C agent                   # default: SOC=hi3516ev300
@@ -198,7 +198,10 @@ Backends: `spi_flash.c` (fmc100), `spi_flash_hisfc350.c` (V1-era parts),
   chosen by `DEFIB_POWER_TYPE`.
 - **TUI** (`src/defib/tui/`) — Textual UI, including the Flash Doctor screen.
 - **Web** (`web/`) — WebSerial browser UI: standalone HTML/JS, no build step,
-  deployed to GitHub Pages. `src/defib/web/` is an empty placeholder package —
+  deployed to GitHub Pages. SigmaStar chips go through WebUSB instead:
+  `web/sigmastar.js` is a second implementation of `src/defib/sigmastar/`
+  (backup and write, no firmware install), so change both together.
+  `src/defib/web/` is an empty placeholder package —
   there is no FastAPI server, and the `web` extra is vestigial.
 - **Network** (`src/defib/network/`) — a minimal MAC-filtered DHCP server (Novatek
   Ethernet recovery), multi-file TFTP server with

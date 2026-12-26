@@ -164,6 +164,12 @@ input[type="file"]::file-selector-button:hover { border-color: var(--accent); ba
 .unsupported { background: #2c0b0e; color: var(--red); border: 1px solid #842029; padding: .75rem; border-radius: var(--radius); text-align: center; margin-bottom: 1rem; font-size: .875rem; }
 .hidden { display: none !important; }
 .chip-count { color: var(--dim); font-size: .75rem; font-weight: 400; }
+.sstar-only { display: none; }
+body.sstar .sstar-only { display: block; }
+body.sstar .uart-only { display: none !important; }
+.uart-only > label:first-child, .sstar-only > label:first-child { margin-top: 1rem; }
+.step-note { margin-bottom: .6rem; color: var(--dim); font-size: .8125rem; line-height: 1.5; }
+#sstar-plan:empty { display: none; }
 footer { text-align: center; color: var(--dim); font-size: .75rem; margin-top: 1rem; padding-bottom: 1rem; }
 footer a { color: var(--accent-hover); text-decoration: none; }
 </style>
@@ -173,7 +179,6 @@ footer a { color: var(--accent-hover); text-decoration: none; }
   <h1><img src="logo.svg" alt="OpenIPC" width="232" height="64"> <span>defib</span></h1>
 
   <div id="unsupported" class="unsupported hidden">
-    Your browser does not support WebSerial API. Please use Chrome, Edge, or Opera.
   </div>
 
   <!-- Setup Card -->
@@ -187,7 +192,24 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     </div>
     <div id="chip-unsupported" class="notice-warn" style="display:none"></div>
 
-    <label>U-Boot image</label>
+    <div class="sstar-only" id="sstar-backup">
+      <label>1. Back up the flash</label>
+      <div class="source-block">
+        <div class="step-note">Wire the CH347T as shown below, with the camera powered on. The camera restarts and
+          stays stopped until you restart it here or cut its power. Reading 8 MB takes about 4 minutes.</div>
+        <div class="source-controls">
+          <button class="btn btn-secondary" id="sstar-connect-btn" onclick="sstarConnect()">Connect CH347 and back up</button>
+          <button class="btn btn-secondary hidden" id="sstar-save-btn" onclick="sstarSave()">Save backup again</button>
+          <button class="btn btn-secondary hidden" id="sstar-restart-btn" onclick="sstarRestart()">Restart camera</button>
+        </div>
+        <div class="checkbox-row">
+          <input type="checkbox" id="sstar-saved" onchange="sstarUpdate()" disabled>
+          <label for="sstar-saved">The backup file is on my disk. It may be the only copy of this firmware.</label>
+        </div>
+      </div>
+    </div>
+
+    <label id="image-label">U-Boot image</label>
     <div id="fw-auto" class="source-block hidden">
       <div class="source-heading">OpenIPC build <span id="fw-selected-openipc" class="source-badge hidden">Selected</span></div>
       <div class="source-controls">
@@ -208,6 +230,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     </div>
     <div id="fw-hint" style="font-size:.8em;color:var(--dim);margin-top:.35rem"></div>
 
+    <div class="uart-only">
     <label>Serial port</label>
     <div class="btn-row">
       <button class="btn btn-secondary" id="port-btn" onclick="selectPort()">Select serial port</button>
@@ -222,12 +245,20 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     <div class="btn-row">
       <button class="btn btn-primary" id="start-btn" onclick="startRecovery()" disabled>Start recovery</button>
     </div>
+    </div>
+
+    <div class="sstar-only">
+      <div id="sstar-plan" class="notice-warn"></div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="sstar-write-btn" onclick="sstarWrite()" disabled>3. Write to flash</button>
+      </div>
+    </div>
   </div>
 
   <!-- Progress Card -->
   <div id="progress-card" class="card progress-section">
     <h2>Recovery progress</h2>
-    <div class="stage-row" id="stages">
+    <div class="stage-row uart-only" id="stages">
       <div class="stage" data-stage="handshake">Handshake</div>
       <div class="stage" data-stage="ddr">DDR init</div>
       <div class="stage" data-stage="spl">SPL</div>
@@ -237,7 +268,7 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     <div class="progress-bar-wrap" aria-hidden="true">
       <div class="progress-bar" id="progress-bar"></div>
     </div>
-    <div class="power-guide" id="power-guide" data-phase="idle" role="status" aria-live="polite" aria-label="Connection timeline, waiting to start">
+    <div class="power-guide uart-only" id="power-guide" data-phase="idle" role="status" aria-live="polite" aria-label="Connection timeline, waiting to start">
       <div class="power-step" data-step="connect">UART wired</div>
       <div class="power-flow" aria-hidden="true"></div>
       <div class="power-step" data-step="power">Power camera now</div>
@@ -264,16 +295,47 @@ footer a { color: var(--accent-hover); text-decoration: none; }
     </div>
 
     <div class="btn-row">
-      <button class="btn btn-secondary" id="dump-flash-btn" onclick="startFlashDump()">Dump flash</button>
+      <button class="btn btn-secondary uart-only" id="dump-flash-btn" onclick="startFlashDump()">Dump flash</button>
       <button class="btn btn-secondary" onclick="downloadLog()">Save log</button>
-      <button class="btn btn-secondary" onclick="disconnectConsole()">Disconnect</button>
-      <button class="btn btn-secondary" onclick="resetUI()">New recovery</button>
+      <button class="btn btn-secondary uart-only" onclick="disconnectConsole()">Disconnect</button>
+      <button class="btn btn-secondary uart-only" onclick="resetUI()">New recovery</button>
     </div>
   </div>
 
   <div id="wiring-card" class="card wiring-card">
-    <h2>UART connection</h2>
-    <div class="wiring-guide">
+    <h2 class="uart-only">UART connection</h2>
+    <h2 class="sstar-only">I2C connection</h2>
+    <div class="wiring-guide sstar-only">
+      <svg viewBox="0 0 360 132" role="img" aria-labelledby="i2c-title i2c-desc">
+        <title id="i2c-title">CH347T to camera console, as I2C</title>
+        <desc id="i2c-desc">Connect programmer GND to camera GND, programmer SCL to camera RX, and programmer SDA to camera TX. Power the camera from its own supply.</desc>
+        <rect x="8" y="26" width="104" height="80" rx="8" class="wiring-device"/>
+        <rect x="248" y="26" width="104" height="80" rx="8" class="wiring-device camera"/>
+        <text x="60" y="48" class="wiring-label">CH347T</text>
+        <text x="60" y="68" class="wiring-pin">GND</text>
+        <text x="60" y="84" class="wiring-pin">SCL</text>
+        <text x="60" y="100" class="wiring-pin">SDA</text>
+        <text x="300" y="48" class="wiring-label">Camera board</text>
+        <text x="300" y="68" class="wiring-pin">GND</text>
+        <text x="300" y="84" class="wiring-pin">RX</text>
+        <text x="300" y="100" class="wiring-pin">TX</text>
+        <path class="wire-glow gnd" d="M112 68 H248"/>
+        <path class="wire-glow tx" d="M112 84 H248"/>
+        <path class="wire-glow rx" d="M112 100 H248"/>
+        <path class="wire gnd" d="M112 68 H248"/>
+        <path class="wire tx" d="M112 84 H248"/>
+        <path class="wire rx" d="M112 100 H248"/>
+        <text x="180" y="63" class="wire-label">GND</text>
+        <text x="180" y="79" class="wire-label">SCL → RX</text>
+        <text x="180" y="95" class="wire-label">SDA ↔ TX</text>
+      </svg>
+      <div class="wiring-note">Set the CH347T to mode 1 (USB ID 1a86:55db). On a programmer with a ZIF socket use the
+        24-series side: pin 4 is GND, 5 is SDA, 6 is SCL. Take any UART adapter off the same pins, and do not connect
+        the programmer's supply pin.<br><br>
+        Needs Chrome, Edge, or Opera. Windows needs the WinUSB driver on interface 2 (install it with Zadig).
+        Linux needs a udev rule: <code>SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="55db", TAG+="uaccess"</code></div>
+    </div>
+    <div class="wiring-guide uart-only">
       <svg viewBox="0 0 360 132" role="img" aria-labelledby="wire-title wire-desc">
         <title id="wire-title">Camera UART connection</title>
         <desc id="wire-desc">Connect USB-UART adapter GND to camera GND, adapter TX to camera RX, and adapter RX to camera TX. Power the camera from its own supply.</desc>
@@ -302,12 +364,13 @@ footer a { color: var(--accent-hover); text-decoration: none; }
   </div>
 
   <footer>
-    <a href="https://github.com/OpenIPC/defib">OpenIPC/defib</a>. WebSerial requires Chrome 89+, Edge 89+, or Opera 76+.
+    <a href="https://github.com/OpenIPC/defib">OpenIPC/defib</a>. WebSerial and WebUSB require Chrome 89+, Edge 89+, or Opera 76+.
   </footer>
 </div>
 
 <script src="config.js"></script>
 <script src="protocol.js"></script>
+<script src="sigmastar.js"></script>
 <script>
 // ============================================================
 // SoC Profiles (embedded, resolved from JSON files)
@@ -744,6 +807,7 @@ const OPENIPC_FIRMWARE = new Set([
   "hi3516ev100","hi3516ev200","hi3516ev300",
   "hi3518av100","hi3518cv100","hi3518ev100","hi3518ev200","hi3518ev300",
   "hi3519v101","hi3520dv200","hi3536cv100","hi3536dv100",
+  "ssc333","ssc335","ssc337",
   "t40a","t40n","t40xp",
 ]);
 
@@ -932,6 +996,14 @@ function onChipChanged() {
   const status = document.getElementById('fw-status');
   const unsupported = document.getElementById('chip-unsupported');
   const fileInput = document.getElementById('file-input');
+  const sstar = SigmaStar.SOCS.has(chip);
+
+  if (document.body.classList.contains('sstar') && !sstar) {
+    document.getElementById('progress-card').classList.remove('active');
+  }
+  document.body.classList.toggle('sstar', sstar);
+  document.getElementById('image-label').textContent = sstar ? '2. Image to write' : 'U-Boot image';
+  showBrowserSupport(chip);
 
   // A downloaded image belongs to one chip; a file picked from disk stays
   // available while its input keeps the selection.
@@ -974,7 +1046,9 @@ function onChipChanged() {
     btn.textContent = `Download U-Boot for ${chip}`;
     status.textContent = downloadedFirmware ? `${(downloadedFirmware.length / 1024).toFixed(0)} KB` : '';
     setFirmwareSource(fileInput.files.length ? 'local' : 'openipc');
-    hint.textContent = 'Download a build, or pick your own file. The last one chosen is used.';
+    hint.textContent = sstar
+      ? 'U-Boot, or a local file with a whole-chip backup to restore. The last one chosen is used.'
+      : 'Download a build, or pick your own file. The last one chosen is used.';
   } else if (chip) {
     autoDiv.classList.add('hidden');
     divider.classList.add('hidden');
@@ -1004,7 +1078,8 @@ function initChipSelector() {
   const allChips = [
     ...Object.keys(PROFILES),
     ...V500_SOCS,
-    ...CV6XX_SOCS
+    ...CV6XX_SOCS,
+    ...SigmaStar.SOCS
   ];
   const unique = [...new Set(allChips)].sort();
   sel.innerHTML = '<option value="">Select chip model</option>';
@@ -1124,6 +1199,19 @@ function updateStartButton() {
   firmwareData = firmwareSource === 'openipc' ? downloadedFirmware : localFirmware;
   document.getElementById('start-btn').disabled =
     !(chip && firmwareData && selectedPort) || needsFrameBlast(chip);
+  sstarUpdate();
+}
+
+function showBrowserSupport(chip) {
+  // SigmaStar goes through WebUSB, everything else through WebSerial, and a
+  // browser may have only one of them (Chrome on Android has WebUSB).
+  const api = SigmaStar.SOCS.has(chip) ? 'usb' : 'serial';
+  const missing = chip ? !(api in navigator) : !('usb' in navigator || 'serial' in navigator);
+  const el = document.getElementById('unsupported');
+  el.classList.toggle('hidden', !missing);
+  el.textContent = `This browser does not support ${api === 'usb' ? 'WebUSB' : 'WebSerial'}` +
+    `${chip ? `, which ${chip} needs` : ''}. Please use Chrome, Edge, or Opera on a computer.`;
+  document.getElementById('port-btn').disabled = !('serial' in navigator);
 }
 
 let recoveryHintKey = '';
@@ -1590,13 +1678,168 @@ async function disconnectConsole() {
   consoleLog('\n[Disconnected]\n');
 }
 
-// Init
-if (!('serial' in navigator)) {
-  document.getElementById('unsupported').classList.remove('hidden');
-  document.getElementById('setup-card').style.display = 'none';
-} else {
-  initChipSelector();
+// ============================================================
+// SigmaStar: back up, then write, through a CH347T
+// ============================================================
+// The camera is parked from the backup to the write: nothing runs on it, and
+// it stays that way until sstarRestart() or a power cut.
+const sstar = { camera: null, device: null, backup: null, name: '', busy: false };
+
+/** What the chosen image would do to the flash in the backup, or why it cannot. */
+function sstarPlan() {
+  if (!sstar.backup || !firmwareData) return null;
+  try { return SigmaStar.planWrite(firmwareData, sstar.backup); } catch (e) { return { error: e.message }; }
 }
+
+function sstarUpdate() {
+  const el = id => document.getElementById(id);
+  const { camera, backup, busy } = sstar;
+  const plan = sstarPlan();
+  el('chip-trigger').disabled = busy || Boolean(camera);
+  el('sstar-connect-btn').disabled = busy || Boolean(camera) || !('usb' in navigator);
+  el('sstar-save-btn').classList.toggle('hidden', !backup);
+  el('sstar-restart-btn').classList.toggle('hidden', !camera || camera.touched);
+  el('sstar-restart-btn').disabled = busy;
+  el('sstar-saved').disabled = busy || !backup;
+  el('sstar-plan').textContent = plan ? plan.error || plan.notes.join(' ') : '';
+  el('sstar-write-btn').disabled = busy || !camera || !el('sstar-saved').checked || !plan || Boolean(plan.error);
+  el('sstar-write-btn').textContent = plan && !plan.error
+    ? `3. Write ${plan.kind === 'dump' ? 'the whole chip' : 'U-Boot'} to flash` : '3. Write to flash';
+}
+
+function sstarProgress(label) {
+  const start = Date.now();
+  return (done, total) => {
+    const left = Math.round((Date.now() - start) / done * (total - done) / 1000);
+    setProgress(done, total, `${label}, ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left,`);
+  };
+}
+
+/** Run one operation with the controls locked. Errors end up in the log. */
+async function sstarRun(action) {
+  sstar.busy = true;
+  document.getElementById('progress-card').classList.add('active');
+  document.getElementById('status-msg').className = '';
+  document.getElementById('status-msg').textContent = '';
+  sstarUpdate();
+  try { await action(); } catch (e) { log(e.message, 'error'); }
+  sstar.busy = false;
+  sstarUpdate();
+}
+
+async function sstarDisconnect() {
+  const { camera } = sstar;
+  sstar.camera = sstar.device = null;
+  if (camera) await camera.close();
+}
+
+/** Start the camera and let go of it. False, with the way out in the log, when that fails. */
+async function sstarStart() {
+  let started = true;
+  try { await sstar.camera.startCamera(); } catch (e) {
+    started = false;
+    log(`The camera did not restart: ${e.message} Cut its power once to start it.`, 'error');
+  }
+  await sstarDisconnect();
+  return started;
+}
+
+async function sstarConnect() {
+  let device;
+  try { device = await navigator.usb.requestDevice({ filters: SigmaStar.USB_FILTERS }); } catch (e) {
+    if (e.name === 'NotFoundError') return; // the chooser was closed
+    throw e;
+  }
+  await sstarRun(async () => {
+    sstar.backup = null;
+    document.getElementById('sstar-saved').checked = false;
+    setProgress(0, 1);
+    setRecoveryHint('Looking for the camera. It must be powered on.');
+    const camera = new SigmaStar.Camera(device);
+    Object.assign(sstar, { camera, device });
+    try {
+      await camera.connect();
+      await camera.park();
+      log('The camera is stopped, its flash is free.', 'info');
+      const chip = await camera.identify();
+      log(`Flash ${chip}, ${camera.flashSize / 0x100000} MB. Backing up...`, 'info');
+      setRecoveryHint('Reading the flash. Keep this tab open and the camera powered.');
+      sstar.backup = await camera.backup(sstarProgress('Backup'));
+    } catch (e) {
+      if (!camera.held) await sstarDisconnect();
+      else if (!await sstarStart()) throw new Error(`${e.message} Cut the camera's power once to start it.`);
+      throw e;
+    }
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    sstar.name = `flash_${document.getElementById('chip-select').value}_${ts}.bin`;
+    sstarSave();
+    log(`Backup: ${sstar.name}, SHA-256 ${await sha256Hex(sstar.backup)}`, 'info');
+    if (!SigmaStar.hasIpl(sstar.backup)) {
+      log('This flash holds no bootloader, so this backup does not restore a working camera. ' +
+        'Keep any earlier one.', 'warn');
+    }
+    setProgress(1, 1, 'Backup');
+    setRecoveryHint('Check that the backup file is saved, then choose an image. The camera stays stopped.', 'success');
+  });
+}
+
+function sstarSave() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([sstar.backup], { type: 'application/octet-stream' }));
+  a.download = sstar.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function sstarRestart() {
+  return sstarRun(async () => {
+    if (!await sstarStart()) {
+      setRecoveryHint('The camera did not restart. Cut its power once to start it.', 'warn');
+      return;
+    }
+    log('The camera is starting from its flash.', 'info');
+    setRecoveryHint('The camera is starting. Connect again to write.', 'success');
+  });
+}
+
+function sstarWrite() {
+  const plan = sstarPlan();
+  return sstarRun(async () => {
+    const { camera } = sstar;
+    log(`Writing ${plan.data.length / 1024} KB, reading every block back...`, 'info');
+    for (const note of plan.notes) log(note, 'warn');
+    setProgress(0, 1, 'Write');
+    setRecoveryHint('Writing the flash. Keep this tab open and the camera powered.', 'warn');
+    try {
+      await camera.write(plan.data, sstarProgress('Write'));
+    } catch (e) {
+      const lost = e instanceof SigmaStar.UsbError || e instanceof SigmaStar.Nack;
+      if (lost) await sstarDisconnect();
+      throw new Error(`${e.message} The write is not complete, so the camera may not start. ` +
+        (lost ? 'Connect again and write again; keep the first backup.' : 'Write again.'));
+    }
+    log('Written and verified.', 'info');
+    setProgress(1, 1, 'Write');
+    showResult(true, await sstarStart() ? 'Written and verified. The camera is starting from its flash.'
+      : 'Written and verified, but the camera did not restart. Cut its power once to start it.');
+  });
+}
+
+window.addEventListener('beforeunload', event => {
+  // Leaving now would leave the camera stopped, or its flash half written.
+  if (sstar.camera) event.preventDefault();
+});
+navigator.usb?.addEventListener('disconnect', async ({ device }) => {
+  if (device !== sstar.device || sstar.busy) return; // an operation reports its own error
+  await sstarDisconnect();
+  log('The CH347T was unplugged. Cut the camera\'s power once to start it.', 'error');
+  sstarUpdate();
+});
+
+// Init
+showBrowserSupport('');
+if ('serial' in navigator || 'usb' in navigator) initChipSelector();
+else document.getElementById('setup-card').style.display = 'none';
 </script>
 </body>
 </html>

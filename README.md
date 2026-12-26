@@ -107,6 +107,12 @@ defib restore -c ssc335 -i backup.bin
 
 If nothing answers, check the camera's power, then swap TX and RX.
 
+The [web page](https://openipc.github.io/defib/) backs up and writes without an
+install, through WebUSB in Chrome, Edge, or Opera: pick the chip, connect the
+programmer, save the backup, then write OpenIPC's U-Boot or a whole-chip backup.
+The camera stays stopped until you write or press "Restart camera"; if the tab
+was closed, cut the camera's power once.
+
 Every command resets the camera twice: once to stop it, so that it does not use
 the flash meanwhile, and once to start it at the end. `install` and `restore`
 first save the whole flash to `<chip>-backup-<time>.bin` in the current
