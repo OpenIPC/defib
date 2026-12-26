@@ -121,8 +121,10 @@ command again. 8 MB takes about 4 minutes to read; `--i2c-speed 100` is slower
 and helps with long wires.
 
 `install` over the vendor's firmware replaces the whole flash and prints the
-vendor's MAC address. Over OpenIPC it keeps the environment unless `--wipe-env`,
-and `rootfs_data` unless `--wipe-rootfs-data` or the new firmware moves it.
+`ethaddr` of the vendor's U-Boot. The camera may use another MAC address (the
+MC-J10 does), so note it from the label or your router first. Over OpenIPC
+`install` keeps the environment unless `--wipe-env`, and `rootfs_data` unless
+`--wipe-rootfs-data` or the new firmware moves it.
 
 Linux needs root or this udev rule; Windows needs the WinUSB driver on
 interface 2 of the programmer:

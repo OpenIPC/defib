@@ -115,8 +115,9 @@ def install_plan(
         ethaddr = stock_ethaddr(flash[:start])
         if ethaddr:
             notes.append(
-                f"The vendor's MAC address is {ethaddr}. To keep it, run in the OpenIPC "
-                f"shell: fw_setenv ethaddr {ethaddr}"
+                f"The vendor's U-Boot had ethaddr {ethaddr}, but its firmware may use another "
+                "MAC address: check the camera's label or your router. To set one, run in the "
+                "OpenIPC shell: fw_setenv ethaddr <address>"
             )
 
     # Writes put the boot area last, so without one this may be half an install
