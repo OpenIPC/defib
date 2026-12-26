@@ -511,9 +511,9 @@ function frameFailed(data, attempts, seen, lastReply) {
 // textMeansStarted: for the last frame of an image the bootrom jumps to. If
 // its ACK is lost and the console starts printing, the image is running --
 // the CLI treats that TAIL as non-fatal too.
-// optional: no ACK is no failure.
+// optional: no ACK is no failure. quiet: it is one, but not the user's concern.
 async function sendFrameWithRetry(data, retries, timeoutMs,
-  { textMeansStarted = false, optional = false } = {}) {
+  { textMeansStarted = false, optional = false, quiet = false } = {}) {
   const seen = { nak: 0, text: 0, noise: 0, silent: 0 };
   let lastReply = [];
   frameFailureHint = null;
@@ -530,11 +530,11 @@ async function sendFrameWithRetry(data, retries, timeoutMs,
     }
     seen[kind]++;
     if (reply.length) lastReply = reply;
-    if (optional) continue;
+    if (optional || quiet) continue;
     if (kind === 'nak') setRecoveryHint(nakHint(data), 'error');
     else if (kind === 'text') setRecoveryHint(FRAME_TEXT_HINT, 'error');
   }
-  if (optional) return true;
+  if (optional || quiet) return optional;
   return frameFailed(data, retries, seen, lastReply);
 }
 
@@ -579,12 +579,14 @@ async function standardHandshake() {
 // right behind it, so both are sent over and over until it ACKs. Before the
 // DDR step this waits for the user to switch the camera on; before U-Boot it
 // is how these chips are told to go on after the SPL.
+const START_ECHO_MS = 45;
 async function sendFrameForStart(address, timeoutMs = Infinity) {
   const start = Uint8Array.of(FRAME_ACK, ...buildHeadFrame(64, address));
   const waitForPower = timeoutMs === Infinity;
   const stop = Date.now() + timeoutMs;
   let lastActivity = Date.now();
   let sawConsole = false;
+  serialFlush(); // a late ACK of the frame before is not the answer to this one
   while (Date.now() < stop) {
     if (waitForPower) warnIfHandshakeSilent(lastActivity);
     await serialWrite(start);
@@ -594,8 +596,9 @@ async function sendFrameForStart(address, timeoutMs = Infinity) {
       try { reply.push(...await serialRead(1, until - Date.now())); } catch (e) { break; /* silent */ }
     }
     if (reply[reply.length - 1] === FRAME_ACK) {
-      // An echo of what was just sent goes on after its first byte.
-      try { reply.push(...await serialRead(256, REPLY_QUIET_MS)); } catch (e) { /* quiet: an ACK */ }
+      // An echo of what was just sent goes on after its first byte, but an
+      // adapter can hold the rest back (FTDI: 16 ms).
+      try { reply.push(...await serialRead(256, START_ECHO_MS)); } catch (e) { /* quiet: an ACK */ }
     }
     if (reply.length) lastActivity = Date.now();
     if (isStartAck(reply)) {
@@ -613,7 +616,11 @@ async function sendFrameForStart(address, timeoutMs = Infinity) {
 async function frameStartHandshake(profile) {
   log('Waiting for bootrom. Power-cycle the device now.', 'info');
   setStage('handshake');
-  await sendFrameForStart(parseInt(profile.ADDRESS[0], 16));
+  const address = parseInt(profile.ADDRESS[0], 16);
+  // The HEAD of the first DDR block confirms the ACK. A console cut off right
+  // after it echoed the 0xAA does not answer that one: keep waiting.
+  do await sendFrameForStart(address);
+  while (!await sendFrameWithRetry(buildHeadFrame(64, address), 1, 150, { quiet: true }));
   log('Boot mode entered', 'info');
   return true;
 }
@@ -652,9 +659,11 @@ async function standardSendFirmware(firmware, profile, chip) {
 
   // DDR step
   setStage('ddr');
+  let headSent = frameStart; // by frameStartHandshake()
   for (const { name, length, data } of ddrSteps(profile)) {
     log(`Sending ${name} (${data.length} bytes)...`, 'info');
-    if (!await sendFrameWithRetry(buildHeadFrame(length, ddrAddr), 16, headWait)) return fail(`${name} HEAD failed`);
+    if (!headSent && !await sendFrameWithRetry(buildHeadFrame(length, ddrAddr), 16, headWait)) return fail(`${name} HEAD failed`);
+    headSent = false;
     if (!await sendFrameWithRetry(buildDataFrame(1, data), 32, 150)) return fail(`${name} DATA failed`);
     if (!await sendFrameWithRetry(buildTailFrame(2), 16, 150, tail)) return fail(`${name} TAIL failed`);
   }
