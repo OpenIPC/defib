@@ -375,6 +375,8 @@ def uboot_flash_command_error(response: str) -> str | None:
             return line
         if re.match(r"failed\b", text):
             return line
+        if re.match(r"saving environment to .+\.\.\.\s*(?:not possible|not initialized|failed)\b", text):
+            return line
         if "no spi flash selected" in text:
             return line
         if "out of range" in text or "not block aligned" in text:

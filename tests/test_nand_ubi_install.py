@@ -724,6 +724,55 @@ def _wrote_or_erased(device) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_dv500_install_waits_for_the_next_full_prompt(monkeypatch, tmp_path):
+    from defib.flashdump import send_command
+
+    device = FakeNandUBoot()
+    install = _hi3519dv500_install(monkeypatch, tmp_path, device, stages=("env",))
+    # Exercise the actual command reader with fragmented UART output.
+    monkeypatch.setattr("defib.flashdump.send_command", send_command)
+    incoming = []
+
+    async def write(self, data):
+        if data == b"\x03":
+            # The second interrupt reply has not arrived at detection time.
+            incoming.extend([b"OpenIPC # ", b"<INTERRUPT>\r\nOpenIPC # "])
+            return
+        assert not incoming, "previous command still in flight"
+        reply = device.reply(data.decode().strip())
+        # Both '## Resetting' and '## Error' can arrive before the prompt.
+        incoming.extend(reply.encode().splitlines(keepends=True))
+
+    async def read(self, size, timeout=None):
+        if not incoming:
+            raise TransportTimeout("no data")
+        return incoming.pop(0)
+
+    monkeypatch.setattr(ShellTransport, "write", write)
+    monkeypatch.setattr(ShellTransport, "read", read)
+    await install
+    assert device.env["ethaddr"] == FACTORY_MAC
+    assert device.commands[-1] == "saveenv"
+    assert not incoming
+
+
+@pytest.mark.asyncio
+async def test_nand_install_rejects_a_volatile_environment(monkeypatch, tmp_path):
+    class VolatileUBoot(FakeNandUBoot):
+        def reply(self, command: str) -> str:
+            reply = super().reply(command)
+            if command == "saveenv":
+                return "Saving Environment to nowhere... not possible\r\nOpenIPC # "
+            return reply
+
+    device = VolatileUBoot()
+    with pytest.raises(typer.Exit):
+        await _hi3519dv500_install(monkeypatch, tmp_path, device, stages=("env",))
+    assert "saveenv" in device.commands
+    assert "reset" not in device.commands
+
+
+@pytest.mark.asyncio
 async def test_a_bad_block_in_the_boot_area_stops_the_install_before_any_erase(
     monkeypatch, tmp_path,
 ):

@@ -157,6 +157,17 @@ def test_uboot_flash_error_detects_hisilicon_alignment_error():
     assert uboot_flash_command_error(response) is not None
 
 
+@pytest.mark.parametrize("reason", ["not possible", "not initialized", "Failed (-5)"])
+def test_uboot_flash_error_detects_saveenv_failure(reason):
+    line = f"Saving Environment to NAND... {reason}"
+    assert uboot_flash_command_error(f"saveenv\r\n{line}\r\nOpenIPC # ") == line
+
+
+def test_uboot_flash_error_ignores_unrelated_saveenv_text():
+    response = "saveenv\r\nSaving Environment to NAND... OK\r\nother operation not possible"
+    assert uboot_flash_command_error(response) is None
+
+
 def test_uboot_flash_error_detects_spi_write_failure():
     response = "SPI flash write failed\nOpenIPC # "
     assert uboot_flash_command_error(response) is not None

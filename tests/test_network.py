@@ -38,6 +38,16 @@ class TestTFTPServerProtocol:
         opcode = struct.unpack("!H", data[:2])[0]
         assert opcode == OPCODE_DATA
 
+    def test_rrq_limited_to_board(self):
+        protocol = TFTPServerProtocol(files={"ram.itb": b"private"}, download_to="192.0.2.2")
+        transport = MockDatagramTransport()
+        protocol.connection_made(transport)
+        rrq = struct.pack("!H", OPCODE_RRQ) + b"ram.itb\x00octet\x00"
+        protocol.datagram_received(rrq, ("192.0.2.3", 12345))
+        assert not transport.sent and not protocol.stats.requests
+        protocol.datagram_received(rrq, ("192.0.2.2", 12345))
+        assert len(transport.sent) == 1 and transport.sent[0][0][4:] == b"private"
+
     def test_full_transfer_small_file(self):
         """Complete transfer of a small file (< 512 bytes)."""
         file_data = b"Hello, TFTP!" * 10  # 120 bytes
