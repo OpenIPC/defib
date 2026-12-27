@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import struct
 import time
 from collections.abc import Iterator
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from defib.protocol.base import BootProtocol, ProtocolError
-from defib.protocol.crc import ACK_BYTE, append_crc, append_crc_le
+from defib.protocol.crc import ACK_BYTE, append_crc, append_crc_le, verify_crc
 from defib.protocol.frames import (
     CV6XX_BOARDID_MAGIC,
     CV6XX_DDR_PARAMS_MAGIC,
@@ -66,6 +67,10 @@ DDR_TRAINING_TIMEOUT = 10.0  # seconds
 SPL_TABLE_HEADER = "boot table file name"
 SPL_DDR_TRAINED = "DDR size"
 SPL_TABLE_REJECTED = "The table is incorrect"
+
+# A running system can log "flash" before manual power cycling. Match the
+# DV500 ROM line or the GSL's boot table banner, including fragmented reads.
+DV500_FLASH = re.compile(rb"(?:^|[\r\n])(?:flash(?:[\r\n]|$)|boot table (?:board switch|version|file name))")
 
 # "The table is incorrect" is the GSL's SVB check, not a DDR check (Hi3516CV610
 # SDK V1.0.2.0, gsl/boot/svb.c check_svb_version_id(), constants in
@@ -383,7 +388,15 @@ class HiSiliconCV6xx(BootProtocol):
         self,
         ddr_training_wait: float = DDR_TRAINING_WAIT,
         ddr_training_timeout: float = DDR_TRAINING_TIMEOUT,
+        *,
+        require_uart_ddr: bool = False,
+        expected_board_id: int | None = None,
+        expected_ddr_mib: int | None = None,
     ) -> None:
+        self._dv500 = False
+        self._require_uart_ddr = require_uart_ddr
+        self._expected_board_id = expected_board_id
+        self._expected_ddr_mib = expected_ddr_mib
         self._board_id: int = 0
         self._cpu_id: int | None = None
         # Set by _send_frame_wait_ack: True when the frame failed because the
@@ -407,6 +420,10 @@ class HiSiliconCV6xx(BootProtocol):
     def family(cls) -> frozenset[str]:
         return CV6XX_SOCS
 
+    def set_target(self, chip: str) -> None:
+        """Select ROM timing independently of the board's DDR table."""
+        self._dv500 = chip.partition(":")[0].lower() in ("hi3516dv500", "hi3519dv500")
+
     async def handshake(
         self,
         transport: Transport,
@@ -424,29 +441,47 @@ class HiSiliconCV6xx(BootProtocol):
         frame += bytearray([8, 1, 0, 9])   # serial format params
         frame_bytes = append_crc_le(frame)
 
+        # On DV500 a 10 ms gap can miss the ROM, and waiting another
+        # 500 ms after "uart ddr" can lose the first GSL frame to flash boot.
+        interval, settle = (0.004, 0.030) if self._dv500 else (0.010, 0.500)
         buffer = bytearray()
         while True:
             await transport.write(frame_bytes)
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(interval)
 
             try:
                 waiting = await transport.bytes_waiting()
-                if waiting > 0:
-                    chunk = await transport.read(waiting, timeout=0.01)
-                    buffer += chunk
-                    if b"uart ddr" in buffer or b"uart flash" in buffer:
-                        await asyncio.sleep(0.5)
-                        await transport.flush_input()
-                        _emit(on_progress, ProgressEvent(
-                            stage=Stage.HANDSHAKE, bytes_sent=1, bytes_total=1,
-                            message="BootROM handshake complete",
-                        ))
-                        return HandshakeResult(
-                            success=True,
-                            message="BootROM handshake complete",
-                        )
+                if not waiting:
+                    continue
+                buffer += await transport.read(waiting, timeout=0.01)
             except TransportTimeout:
                 continue
+            if b"uart flash" in buffer:
+                if self._require_uart_ddr:
+                    return HandshakeResult(success=False, message="Expected uart ddr, got uart flash")
+                break
+            if b"uart ddr" in buffer:
+                break
+            if self._dv500 and DV500_FLASH.search(buffer):
+                return HandshakeResult(success=False, message="BootROM selected flash")
+            # Keep enough of a fragmented reply, even on a noisy UART.
+            del buffer[:-32]
+
+        await asyncio.sleep(settle)
+        if self._dv500 and b"uart ddr" in buffer:
+            # A second banner can arrive while the UART settles. Check it
+            # before flushing input or sending GSL to a running bootloader.
+            pending = await transport.bytes_waiting()
+            if pending:
+                buffer += await transport.read(pending, timeout=0.1)
+            if DV500_FLASH.search(buffer) or b"uart flash" in buffer:
+                return HandshakeResult(success=False, message="BootROM selected flash")
+        await transport.flush_input()
+        _emit(on_progress, ProgressEvent(
+            stage=Stage.HANDSHAKE, bytes_sent=1, bytes_total=1,
+            message="BootROM handshake complete",
+        ))
+        return HandshakeResult(success=True, message="BootROM handshake complete")
 
     async def _get_board_id(self, transport: Transport) -> int:
         """Query the device for board ID."""
@@ -457,6 +492,8 @@ class HiSiliconCV6xx(BootProtocol):
         await transport.flush_input()
         await transport.write(frame_bytes)
 
+        strict = self._require_uart_ddr or self._expected_board_id is not None
+        invalid = False
         buf = bytearray()
         start = time.monotonic()
         while time.monotonic() - start < 2.0:
@@ -465,10 +502,15 @@ class HiSiliconCV6xx(BootProtocol):
                 if waiting > 0:
                     chunk = await transport.read(waiting, timeout=0.1)
                     buf += chunk
-                    if b"\xce" in buf:
-                        idx = buf.index(b"\xce")
-                        if len(buf) >= idx + 11 and buf[idx + 10] == 0xAA:
-                            resp = buf[idx:idx + 11]
+                    # A false start can overlap the next valid frame. Keep
+                    # incomplete candidates across reads and skip one byte
+                    # on a bad type, CRC or trailer.
+                    idx = buf.find(b"\xce")
+                    while idx >= 0 and len(buf) >= idx + 11:
+                        resp = buf[idx:idx + 11]
+                        if resp[10] == 0xAA and (not strict or (
+                            resp[1:4] == b"\x01\x00\x04" and verify_crc(resp[:10])
+                        )):
                             self._cpu_id = resp[1]
                             board_id = struct.unpack(">I", resp[4:8])[0]
                             self._board_id = board_id
@@ -480,10 +522,17 @@ class HiSiliconCV6xx(BootProtocol):
                                 except NotImplementedError:
                                     pass
                             return int(board_id)
+                        invalid = True
+                        idx = buf.find(b"\xce", idx + 1)
+                    del buf[:idx if idx >= 0 else len(buf)]
             except TransportTimeout:
                 pass
             await asyncio.sleep(0.01)
 
+        if strict:
+            if invalid:
+                raise ProtocolError("Invalid GSL board ID reply or CRC")
+            raise ProtocolError("No GSL board ID reply")
         return 0
 
     async def _send_frame_wait_ack(
@@ -629,6 +678,10 @@ class HiSiliconCV6xx(BootProtocol):
             message="Querying board ID...",
         ))
         board_id = await self._get_board_id(transport)
+        if self._expected_board_id is not None and board_id != self._expected_board_id:
+            raise ProtocolError(
+                f"Expected board ID {self._expected_board_id}, got {board_id}. DDR not sent"
+            )
         logger.info("Board ID: %d, CPU ID: %s", board_id, hex(self._cpu_id or 0))
         _emit(on_progress, ProgressEvent(
             stage=Stage.BOARD_ID, bytes_sent=1, bytes_total=1,
@@ -663,11 +716,11 @@ class HiSiliconCV6xx(BootProtocol):
                 # The usual window is enough unless the SPL has named its table
                 # and has neither trained nor refused it yet -- then give it
                 # the slack, and stop the moment it answers.
-                pending = (
-                    SPL_TABLE_HEADER in spl_text
-                    and SPL_DDR_TRAINED not in spl_text
-                    and SPL_TABLE_REJECTED not in spl_text
-                )
+                if self._expected_ddr_mib is not None:
+                    pending = not re.search(r"DDR size:\s*0x[\da-fA-F]+MB", spl_text)
+                else:
+                    pending = SPL_TABLE_HEADER in spl_text and SPL_DDR_TRAINED not in spl_text
+                pending = pending and SPL_TABLE_REJECTED not in spl_text
                 if not pending or elapsed >= (
                     self._ddr_training_wait + self._ddr_training_timeout
                 ):
@@ -732,6 +785,13 @@ class HiSiliconCV6xx(BootProtocol):
                     "flash."
                 ),
             )
+
+        if self._expected_ddr_mib is not None:
+            sizes = re.findall(r"DDR size:\s*0x([\da-fA-F]+)MB", spl_text)
+            if len(sizes) != 1 or int(sizes[0], 16) != self._expected_ddr_mib:
+                raise ProtocolError(
+                    f"GSL did not confirm {self._expected_ddr_mib} MiB. U-Boot not sent"
+                )
 
         _emit(on_progress, ProgressEvent(
             stage=Stage.DDR_TRAINING, bytes_sent=1, bytes_total=1,

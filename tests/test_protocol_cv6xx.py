@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from defib.protocol.crc import ACK_BYTE
+from defib.protocol.crc import ACK_BYTE, append_crc
 from defib.protocol.frames import CV6XX_GSL_MAGIC, CV6XX_DDR_PARAMS_MAGIC, CV6XX_UBOOT_MAGIC
 from defib.protocol.hisilicon_cv6xx import (
     CV6XX_SOCS,
@@ -182,6 +182,86 @@ class TestParseCv6xxBoot:
 
 
 class TestCV6xxHandshake:
+    @pytest.mark.parametrize("chip, interval, settle", [
+        ("hi3519dv500:dmeb", 0.004, 0.030),
+        ("hi3516dv500", 0.004, 0.030),
+        ("hi3516cv610", 0.010, 0.500),
+    ])
+    async def test_rom_timing(self, monkeypatch, chip, interval, settle):
+        transport = MockTransport()
+        delays = []
+
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 1:
+                transport.enqueue_rx(b"\xff" * 2048 + b"uar")
+            elif len(delays) == 2:
+                transport.enqueue_rx(b"t ddr\r\n")
+            assert len(delays) <= 3
+
+        monkeypatch.setattr("asyncio.sleep", sleep)
+        protocol = HiSiliconCV6xx()
+        protocol.set_target(chip)
+        result = await protocol.handshake(transport)
+        assert result.success
+        assert delays == [interval, interval, settle]
+        assert len(transport.tx_log) == 2
+
+    @pytest.mark.parametrize("first, late", [
+        (b"\r\nflash", b""),
+        (b"uart ddr\r\nflash", b""),
+        (b"uart ddr\r\nfl", b"ash"),
+        (b"uart ddr", b"\r\nboot table board switch:0x00000007"),
+    ])
+    async def test_dv500_falls_back_to_flash(self, monkeypatch, first, late):
+        transport = MockTransport()
+        transport.enqueue_rx(first)
+
+        async def sleep(delay):
+            assert len(transport.tx_log) == 1
+            if delay == 0.030:
+                transport.enqueue_rx(late)
+
+        monkeypatch.setattr("asyncio.sleep", sleep)
+        protocol = HiSiliconCV6xx()
+        protocol.set_target("hi3519dv500")
+        result = await protocol.handshake(transport)
+        assert not result.success
+        assert "flash" in result.message
+
+    async def test_dv500_ignores_flash_in_running_system_output(self, monkeypatch):
+        transport = MockTransport()
+        replies = iter([b"jffs2: flash scan done\r\n", b"uart ddr\r\n", b"flash driver ready\r\n"])
+
+        async def sleep(delay):
+            transport.enqueue_rx(next(replies))
+
+        monkeypatch.setattr("asyncio.sleep", sleep)
+        protocol = HiSiliconCV6xx()
+        protocol.set_target("hi3519dv500")
+        assert (await protocol.handshake(transport)).success
+        assert len(transport.tx_log) == 2
+
+    @pytest.mark.parametrize("bad", [
+        b"\xce\x01\x00\x04" + bytes(6) + b"\xaa",  # bad CRC
+        append_crc(b"\xce\x02\x00\x04" + bytes(4)) + b"\xaa",  # wrong type
+        b"\xce" + bytes(10),  # missing ACK
+    ])
+    async def test_strict_board_id_resyncs_after_noise(self, bad):
+        transport = MockTransport(flush_clears_buffer=False)
+        valid = append_crc(b"\xce\x01\x00\x04" + struct.pack(">I", 7)) + b"\xaa"
+        transport.enqueue_rx(bad + b"\xce" + valid + b"tail")
+        protocol = HiSiliconCV6xx(require_uart_ddr=True)
+        assert await protocol._get_board_id(transport) == 7
+        assert await transport.read(4) == b"tail"
+
+    async def test_uart_flash_is_a_valid_rom_mode(self):
+        transport = MockTransport()
+        transport.enqueue_rx(b"uart flash\r\n")
+        protocol = HiSiliconCV6xx()
+        protocol.set_target("hi3519dv500")
+        assert (await protocol.handshake(transport)).success
+
     @pytest.mark.asyncio
     async def test_successful_handshake(self):
         transport = MockTransport()

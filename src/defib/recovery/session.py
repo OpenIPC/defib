@@ -12,6 +12,8 @@ from typing import Callable
 
 from defib.power.base import PowerController
 from defib.profiles.loader import load_profile
+from defib.protocol.base import BootProtocol
+from defib.protocol.hisilicon_cv6xx import HiSiliconCV6xx
 from defib.protocol.hisilicon_standard import HiSiliconStandard
 from defib.protocol.novatek import Novatek
 from defib.protocol.registry import find_protocol
@@ -71,6 +73,9 @@ class RecoverySession:
         on_log: Callable[[LogEvent], None] | None = None,
         send_break: bool = False,
         max_handshake_attempts: int = 2,
+        *,
+        protocol: BootProtocol | None = None,
+        handshake_timeout: float | None = None,
     ) -> RecoveryResult:
         """Execute the full recovery: handshake → firmware transfer.
 
@@ -79,6 +84,8 @@ class RecoverySession:
             on_progress: Callback for progress events.
             on_log: Callback for log events.
             send_break: If True, send Ctrl-C after upload to enter U-Boot console.
+            protocol: A preconfigured instance of the selected chip protocol.
+            handshake_timeout: Wait limit for a manual power-on in seconds.
             max_handshake_attempts: Retry the power-cycle + handshake + DDR-init
                 phase up to this many times if the transient handshake fails.
                 Only applies when programmatic power control is configured.
@@ -88,7 +95,13 @@ class RecoverySession:
         """
         start_time = time.monotonic()
 
-        protocol = self._protocol_cls()
+        if protocol is None:
+            protocol = self._protocol_cls()
+        elif not isinstance(protocol, self._protocol_cls):
+            raise ValueError(f"Wrong boot protocol for {self.chip}")
+
+        if isinstance(protocol, HiSiliconCV6xx):
+            protocol.set_target(self.chip)
 
         # One archive serves every Novatek SoC: say which set is this one's
         if isinstance(protocol, Novatek):
@@ -244,7 +257,8 @@ class RecoverySession:
                         level="info",
                         message=f"Starting {self._protocol_cls.name()} handshake for {self.chip}",
                     ))
-                handshake = await protocol.handshake(transport, on_progress)
+                async with _asyncio.timeout(handshake_timeout):
+                    handshake = await protocol.handshake(transport, on_progress)
 
             # A failed handshake retries; after the last one the loop runs
             # out and its else reports the failure
