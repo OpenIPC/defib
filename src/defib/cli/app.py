@@ -34,6 +34,9 @@ def burn(
     file: str = typer.Option("", "-f", "--file", help="Firmware file (auto-downloads from OpenIPC if omitted)"),
     port: str = typer.Option("/dev/ttyUSB0", "-p", "--port", help="Serial device (/dev/ttyUSB0), tcp://host:port, rfc2217://host:port, or socket:///path"),
     nand: bool = typer.Option(False, "--nand", help="Auto-download the NAND U-Boot build (u-boot-<chip>-nand.bin, or u-boot-<chip>-<variant>-nand.bin for hi3519dv500) for SoCs published per flash type; the NOR build is the default"),
+    fit: str = typer.Option("", "--fit", help="After U-Boot starts, send a RAM FIT by YMODEM or TFTP and run bootm"),
+    fit_addr: str = typer.Option("", "--fit-addr", help="RAM address for the FIT file in hex, e.g. 0x44000000"),
+    fit_ready: str = typer.Option("", "--fit-ready", help="Wait for this UART message after bootm (default: Booting Linux)"),
     send_break: bool = typer.Option(False, "-b", "--break", help="Send Ctrl-C after upload"),
     terminal: bool = typer.Option(False, "-t", "--terminal", help="Open serial terminal after upload"),
     power_cycle: bool = typer.Option(False, "--power-cycle", help="Auto power-cycle via the controller selected by DEFIB_POWER_TYPE (default routeros, needs DEFIB_POE_* env vars)"),
@@ -46,20 +49,28 @@ def burn(
     wait: float = typer.Option(30.0, "--wait", help="USB-recovery chips: seconds to wait for the board to enumerate"),
     usb_path: str = typer.Option("", "--usb-path", help="USB-recovery chips: pin to one physical port path (e.g. 1-4.2); required when several Rockchip boards are attached"),
     nic: str = typer.Option("", "--nic", help="Novatek: recover over Ethernet on this interface (DHCP + TFTP; needs root)"),
-    host_ip: str = typer.Option("", "--host-ip", help="Novatek over Ethernet: this host's IP (default: the NIC's own, else 192.168.1.10)"),
-    device_ip: str = typer.Option("", "--device-ip", help="Novatek over Ethernet: the IP the board is given (default: .251 on the host's /24)"),
+    host_ip: str = typer.Option("", "--host-ip", help="TFTP host IP for --fit. Novatek over Ethernet: this host's IP (default: the NIC's own, else 192.168.1.10)"),
+    device_ip: str = typer.Option("", "--device-ip", help="TFTP board IP for --fit. Novatek over Ethernet: the IP the board is given (default: .251 on the host's /24)"),
 ) -> None:
     """Wake a dead device so its flash can be written.
 
     For most chips this uploads U-Boot into RAM over UART; if no file is
     given with -f the right one is downloaded from OpenIPC.
 
+    With --fit and --fit-addr, wait for the OpenIPC prompt and boot a local
+    RAM image. Add --host-ip and --device-ip to use TFTP instead of YMODEM.
+
     Chips whose boot ROM only answers on USB (Rockchip) instead take
     --ddr/--usbplug (or --loader) and ignore -p: an erased flash drops them
     into MaskROM on its own at power-up, so --power-cycle is all it takes.
     """
     import asyncio
-    asyncio.run(_burn_async(chip, file, port, send_break, terminal, power_cycle, poe_port_override, output, debug, ddr, usbplug, loader, wait, usb_path, flash_type="nand" if nand else "nor", nic=nic, host_ip=host_ip, device_ip=device_ip))
+    asyncio.run(_burn_async(
+        chip, file, port, send_break, terminal, power_cycle, poe_port_override,
+        output, debug, ddr, usbplug, loader, wait, usb_path,
+        flash_type="nand" if nand else "nor", nic=nic, host_ip=host_ip,
+        device_ip=device_ip, fit=fit, fit_addr=fit_addr, fit_ready=fit_ready,
+    ))
 
 
 async def _burn_novatek_eth(
@@ -144,6 +155,7 @@ async def _burn_async(
     ddr: str = "", usbplug: str = "", loader: str = "", wait: float = 30.0,
     usb_path: str = "", flash_type: str = "nor",
     nic: str = "", host_ip: str = "", device_ip: str = "",
+    fit: str = "", fit_addr: str = "", fit_ready: str = "",
 ) -> None:
     import json as json_mod
     import logging
@@ -151,7 +163,8 @@ async def _burn_async(
     from rich.console import Console
     from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
-    from defib.recovery.events import LogEvent, ProgressEvent
+    from defib.protocol.base import ProtocolError
+    from defib.recovery.events import LogEvent, ProgressEvent, RecoveryResult, Stage
     from defib.recovery.session import RecoverySession
 
     console = Console()
@@ -161,7 +174,29 @@ async def _burn_async(
     else:
         logging.basicConfig(level=logging.INFO)
 
-    if _recovery_mode_or_exit(chip, output) == "usb":
+    recovery = _recovery_mode_or_exit(chip, output)
+    fit_protocol = None
+    if fit or fit_addr or fit_ready:
+        from pathlib import Path
+        from defib.protocol.hisilicon_cv6xx import HiSiliconCV6xx
+        from defib.recovery.fit import boot_fit, read_fit, tftp_addresses
+
+        if not fit or not fit_addr:
+            raise typer.BadParameter("--fit and --fit-addr are required together")
+        if recovery == "usb" or nic:
+            raise typer.BadParameter("--fit requires a UART U-Boot console")
+        try:
+            address = int(fit_addr, 16)
+            image = read_fit(Path(fit))
+            if address <= 0 or address + len(image) > 1 << 64:
+                raise ValueError("Invalid FIT address")
+            network = tftp_addresses(host_ip, device_ip)
+            if HiSiliconCV6xx.matches(chip.partition(":")[0]):
+                fit_protocol = HiSiliconCV6xx(require_uart_ddr=True)
+        except (ValueError, OSError, ProtocolError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+    if recovery == "usb":
         if _usb_family(chip) != "rockusb":
             _usb_fail(
                 output,
@@ -347,6 +382,8 @@ async def _burn_async(
         progress_ctx.start()
 
     def on_progress(event: ProgressEvent) -> None:
+        if fit_protocol and event.stage == Stage.HANDSHAKE and event.bytes_sent == 0:
+            on_log(LogEvent(level="info", message="Waiting for BootROM UART DDR mode at 115200 baud"))
         if output == "json":
             print(json_mod.dumps({
                 "event": "progress",
@@ -411,12 +448,35 @@ async def _burn_async(
                         await _aio.sleep(0.05)
         else:
             assert transport is not None  # opened above when not use_rack_fastboot
-            result = await session.run(
-                transport,
-                on_progress=on_progress,
-                on_log=on_log,
-                send_break=send_break,
-            )
+            try:
+                result = await session.run(
+                    transport, on_progress=on_progress, on_log=on_log, send_break=send_break,
+                    protocol=fit_protocol, handshake_timeout=60 if fit_protocol else None,
+                )
+            except (TimeoutError, ProtocolError) as exc:
+                result = RecoveryResult(success=False, error=str(exc) or "BootROM timed out")
+        if fit and result.success:
+            import time
+            from defib.network.tftp_server import TFTPBindError
+            from defib.recovery.ymodem import YModemError
+            from defib.transport.base import TransportError
+
+            assert transport is not None
+            started = time.monotonic()
+            try:
+                reply = await boot_fit(
+                    transport, image, address, network=network,
+                    ready=fit_ready.encode() or b"Booting Linux",
+                    banner=result.post_burn_buffer,
+                    dv500=chip.partition(":")[0].lower() == "hi3519dv500",
+                    log=lambda msg: on_log(LogEvent(level="info", message=msg)),
+                )
+                result.post_burn_buffer += reply
+                on_log(LogEvent(level="info", message=fit_ready or "Booting Linux"))
+            except (OSError, TransportError, ProtocolError, YModemError, TFTPBindError) as exc:
+                result.success = False
+                result.error = f"RAM boot stopped: {exc or type(exc).__name__}"
+            result.elapsed_ms += (time.monotonic() - started) * 1000
     finally:
         if progress_ctx is not None:
             progress_ctx.stop()

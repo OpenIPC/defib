@@ -52,6 +52,39 @@ defib network -f firmware.bin --nic eth0
 defib burn -c gk7205v200 -f u-boot.bin --output json
 ```
 
+## Boot a Linux FIT from RAM
+
+`burn` already uploads U-Boot to RAM. For a console, use `burn -f u-boot.bin -t`.
+To continue to Linux, supply a self-contained FIT with a kernel, DTB and
+initramfs. Use an OpenIPC build that stops at `OpenIPC # ` on UART boot
+and supports `bootm` and the selected transfer command.
+
+```bash
+defib burn -c hi3519dv500 -p "$PORT" -f ./u-boot.bin \
+  --fit ./image.itb --fit-addr 0x44000000
+```
+
+The example uses a tested DV500 RAM layout. Choose a staging address in
+free RAM for the entire FIT. The kernel's FIT `load` and `entry` properties
+describe where U-Boot unpacks and starts the kernel. They do not specify
+where to put the FIT itself.
+
+On Hi3519DV500, `burn --fit` disables automatic execution after transfer,
+enables FIT verification and limits relocation to the first 128 MiB.
+It sets initramfs arguments for ttyAMA0 unless the loader already provides
+`rdinit=/init` without a flash root. These settings apply to the current
+session. The command never runs `saveenv`. Plain `burn` and `install`
+leave this setup to the loader.
+
+The transfer uses YMODEM by default. To serve the same bytes via TFTP on
+UDP 1069, add `--host-ip "$HOST_IP" --device-ip "$BOARD_IP"`. Configure the
+host address first. Only the specified device IP can request `ram.itb`.
+Use a trusted network. The addresses and TFTP settings are temporary.
+After `bootm`, defib waits for `Booting Linux`. Use `--fit-ready "my init marker"`
+to wait for a later console message, or `-t` for the terminal.
+The selected loader and kernel determine flash access.
+Use a trusted RAM-only initramfs when testing without modifying storage.
+
 ## Grain Media GM8126
 
 **Untested on hardware.** Recovery is over USB, through the updater the SoC
