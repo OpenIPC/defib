@@ -160,6 +160,16 @@ class TestRecvPacketSync:
         with pytest.raises(TransportTimeout):
             _recv_packet_sync(port, timeout=0.1)
 
+    def test_new_port_does_not_inherit_a_freed_ports_bytes(self):
+        """A new port often gets a freed one's address, so its id()."""
+        two = make_device_packet(RSP_READY, b"DEFIB") * 2
+        for _ in range(50):
+            port = FakePort(two)
+            _recv_packet_sync(port, timeout=1.0)
+            del port
+            with pytest.raises(TransportTimeout):
+                _recv_packet_sync(FakePort(b""), timeout=0.001)
+
     def test_timeout_on_blocking_port_with_silent_agent(self):
         """SerialTransport opens with timeout=None, so read() blocks until a
         byte arrives; a silent agent must still time out, not hang."""
