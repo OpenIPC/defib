@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import struct
 import zlib
+from weakref import WeakKeyDictionary
 
 from defib.agent import cobs
 from defib.transport.base import Transport, TransportTimeout
@@ -106,14 +107,13 @@ async def send_packet(transport: Transport, cmd: int, data: bytes = b"") -> None
         await transport.write(packet)
 
 
-_port_buffers: dict[int, bytearray] = {}
+# Keyed by the port itself, weakly: an id() is reused once its object is
+# freed, and a new port would then start with a closed one's bytes.
+_port_buffers: WeakKeyDictionary[object, bytearray] = WeakKeyDictionary()
 
 
 def _get_port_buf(port: object) -> bytearray:
-    key = id(port)
-    if key not in _port_buffers:
-        _port_buffers[key] = bytearray()
-    return _port_buffers[key]
+    return _port_buffers.setdefault(port, bytearray())
 
 
 def _recv_packet_sync(port: object, timeout: float) -> tuple[int, bytes]:
@@ -190,18 +190,13 @@ def _recv_packet_sync(port: object, timeout: float) -> tuple[int, bytes]:
 # Per-transport leftover buffer for the async recv_packet path.  Holds
 # bytes that arrived in the same chunk as a parsed packet's delimiter
 # but after the delimiter — they belong to the NEXT packet and must
-# survive across calls. Keyed by id(transport) to avoid coupling
-# Transport to the parser.  Cleaned up when the transport is closed.
-_async_leftover: dict[int, bytearray] = {}
+# survive across calls. Kept here to avoid coupling Transport to the
+# parser, and keyed weakly like _port_buffers.
+_async_leftover: WeakKeyDictionary[Transport, bytearray] = WeakKeyDictionary()
 
 
 def _async_leftover_buf(transport: Transport) -> bytearray:
-    key = id(transport)
-    buf = _async_leftover.get(key)
-    if buf is None:
-        buf = bytearray()
-        _async_leftover[key] = buf
-    return buf
+    return _async_leftover.setdefault(transport, bytearray())
 
 
 async def recv_packet(transport: Transport, timeout: float = 5.0) -> tuple[int, bytes]:

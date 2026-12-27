@@ -316,7 +316,7 @@ class FlashAgentClient:
         from defib.agent.protocol import _port_buffers
         port = getattr(self._transport, '_port', None)
         if port is not None:
-            _port_buffers[id(port)] = bytearray()
+            _port_buffers[port] = bytearray()
 
     async def _switch_baud(self, target: int) -> bool:
         """Switch to target baud if not already there. Returns success."""
@@ -551,7 +551,7 @@ class FlashAgentClient:
                 if port is not None:
                     port.reset_input_buffer()
                     from defib.agent.protocol import _port_buffers
-                    _port_buffers[id(port)] = bytearray()
+                    _port_buffers[port] = bytearray()
 
                 # Retry this window as single blocks
                 for _ in range(blocks_sent):
@@ -1068,7 +1068,7 @@ class FlashAgentClient:
         # contaminate the verification read.
         try:
             from defib.agent.protocol import _async_leftover
-            _async_leftover.pop(id(self._transport), None)
+            _async_leftover.pop(self._transport, None)
         except ImportError:
             pass
         await asyncio.sleep(0.05)

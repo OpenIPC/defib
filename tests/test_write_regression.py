@@ -215,7 +215,7 @@ class TestMultiBlockWrite:
 
         for blk in range(10):
             # Check port_buffers state
-            pb = _port_buffers.get(id(port), bytearray())
+            pb = _port_buffers.get(port, bytearray())
             # Should be empty or contain only complete packet bytes
             # (never partial COBS frame data)
 
