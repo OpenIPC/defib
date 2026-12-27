@@ -733,6 +733,19 @@ async def run_install(request: InstallRequest) -> None:
         if output == "human":
             console.print("  [cyan]U-Boot shell mode[/cyan]")
 
+        shell_prompt = "# "
+        if chip.partition(":")[0].lower() == "hi3519dv500" and b"OpenIPC #" in buf:
+            # "## Resetting to default environment" and "## Error" also
+            # contain "# ". A partial read must not complete a command.
+            shell_prompt = "OpenIPC # "
+            # The UART loader enters the shell directly. Repeated Ctrl-C
+            # during detection can queue more prompts behind the first one.
+            # Do not mistake one of those for the reply to "nand info".
+            try:
+                await transport.drain_until_silent(quiet_period=0.1, max_wait=1.0)
+            except TransportError as exc:
+                await close_and_fail(f"U-Boot console sync failed: {exc}")
+
         async def _cmd_result(
             cmd: str,
             timeout: float = 60.0,
@@ -750,7 +763,7 @@ async def run_install(request: InstallRequest) -> None:
                         transport,
                         cmd,
                         timeout=timeout,
-                        wait_for="# ",
+                        wait_for=shell_prompt,
                         verify_echo=verify_shell_echo,
                         require_prompt=True,
                     )
