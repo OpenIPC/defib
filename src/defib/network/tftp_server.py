@@ -139,10 +139,12 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
         uploads: dict[str, int] | None = None,
         on_upload_progress: Callable[[str, int], None] | None = None,
         upload_from: str | None = None,
+        download_to: str | None = None,
         upload_idle_timeout: float = UPLOAD_IDLE_TIMEOUT,
     ) -> None:
         self._uploads_allowed = dict(uploads or {})
         self._upload_from = upload_from
+        self._download_to = download_to
         self._upload_idle_timeout = upload_idle_timeout
         self._on_upload_progress = on_upload_progress
         self._uploads: dict[tuple[str, int], TFTPUpload] = {}
@@ -199,6 +201,8 @@ class TFTPServerProtocol(asyncio.DatagramProtocol):
 
     def _handle_rrq(self, data: bytes, addr: tuple[str, int]) -> None:
         """Handle Read Request."""
+        if self._download_to is not None and addr[0] != self._download_to:
+            return
         self.stats.requests += 1
 
         # Parse RRQ: opcode(2) + filename + \0 + mode + \0 [+ options]
@@ -695,6 +699,7 @@ async def start_tftp_server(
     uploads: dict[str, int] | None = None,
     on_upload_progress: Callable[[str, int], None] | None = None,
     upload_from: str | None = None,
+    download_to: str | None = None,
 ) -> tuple[asyncio.DatagramTransport, TFTPServerProtocol]:
     """Start an async TFTP server.
 
@@ -710,6 +715,7 @@ async def start_tftp_server(
         uploads: Filenames accepted by WRQ, each with its size cap in bytes.
         on_upload_progress: Callback(filename, bytes_received) per block.
         upload_from: Take uploads from this IP address only.
+        download_to: Serve read requests from this IP address only.
 
     Returns:
         Tuple of (transport, protocol) for the running server.
@@ -719,7 +725,7 @@ async def start_tftp_server(
         file_data, filename, on_progress,
         files=files, done_count=done_count, done_file=done_file,
         uploads=uploads, on_upload_progress=on_upload_progress,
-        upload_from=upload_from,
+        upload_from=upload_from, download_to=download_to,
     )
 
     try:
